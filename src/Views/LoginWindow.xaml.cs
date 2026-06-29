@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Navigation;
 using Microsoft.Extensions.DependencyInjection;
+using VRCGroupTools.Services;
 using VRCGroupTools.ViewModels;
 
 namespace VRCGroupTools.Views;
@@ -16,19 +17,19 @@ public partial class LoginWindow : Window
         InitializeComponent();
         _viewModel = App.Services.GetRequiredService<LoginViewModel>();
         DataContext = _viewModel;
+        // LoginViewModel is a DI singleton; avoid duplicate handlers if login is shown again.
+        _viewModel.LoginSuccessful -= OnLoginSuccessful;
+        _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
         _viewModel.LoginSuccessful += OnLoginSuccessful;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
-        
+
         // Trigger auto-login when window loads
         Loaded += async (s, e) =>
         {
+            await _viewModel.LoadSavedAccountsAsync();
             await _viewModel.TryAutoLoginAsync();
-            
-            // If credentials were loaded but auto-login didn't happen, show the password
-            if (!string.IsNullOrEmpty(_viewModel.Password))
-            {
-                PasswordBox.Password = _viewModel.Password;
-            }
+            // Keep PasswordBox in sync (e.g. add-account flow clears the VM password)
+            PasswordBox.Password = _viewModel.Password ?? "";
         };
     }
 
@@ -47,20 +48,17 @@ public partial class LoginWindow : Window
 
     private void OnLoginSuccessful()
     {
-        Console.WriteLine("[DEBUG] OnLoginSuccessful called!");
+        LoggingService.Info("LOGIN-WIN", "Login successful — opening main window");
         try
         {
-            Console.WriteLine("[DEBUG] Creating MainWindow...");
             var mainWindow = new MainWindow();
-            Console.WriteLine("[DEBUG] MainWindow created, showing...");
             mainWindow.Show();
-            Console.WriteLine("[DEBUG] MainWindow shown, closing LoginWindow...");
             _viewModel.LoginSuccessful -= OnLoginSuccessful;
             Close();
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[ERROR] Failed to open MainWindow: {ex}");
+            LoggingService.Error("LOGIN-WIN", ex, "Failed to open MainWindow after login");
             MessageBox.Show($"Error opening main window: {ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }

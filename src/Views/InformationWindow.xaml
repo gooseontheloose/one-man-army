@@ -1,0 +1,120 @@
+<Window x:Class="VRCGroupTools.Views.InformationWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Information"
+        SizeToContent="Height"
+        Width="580"
+        WindowStartupLocation="CenterOwner"
+        Background="#1E1E1E" Foreground="White"
+        ResizeMode="NoResize" WindowStyle="ToolWindow">
+
+    <StackPanel Margin="28,24,28,28">
+
+        <!-- Title -->
+        <TextBlock Text="ℹ️ VRC Inviter — Information"
+                   FontSize="20" FontWeight="Bold" Foreground="White"
+                   Margin="0,0,0,18"/>
+
+        <!-- WIP Warning -->
+        <Border Background="#2D2D30" CornerRadius="8" Padding="14,12" Margin="0,0,0,14">
+            <StackPanel>
+                <TextBlock Text="⚠️  WHOLE TOOL IS WIP — DON'T USE WITH MAIN ACCOUNTS."
+                           Foreground="#FF5252" FontWeight="Bold" FontSize="13"
+                           TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Usage Instructions -->
+        <Border Background="#252526" CornerRadius="8" Padding="14,12" Margin="0,0,0,14">
+            <StackPanel>
+                <TextBlock Text="Usage Instructions" Foreground="#AAA" FontSize="11" Margin="0,0,0,8"/>
+                <TextBlock Foreground="#CCC" FontSize="13" LineHeight="22" TextWrapping="Wrap">
+                    <Run Text="•  "/>
+                    <Run Text="Rate limit for invites per account is 100 / hour — that's why the invite delay is 36 seconds."/>
+                    <LineBreak/>
+                    <Run Text="•  "/>
+                    <Run Text="Don't forget to use '18+ only' when using with groups that are 18+."/>
+                    <LineBreak/>
+                    <Run Text="•  "/>
+                    <Run Text="After adding a group, be sure to load existing users into the DB, as well as invites."/>
+                </TextBlock>
+            </StackPanel>
+        </Border>
+
+        <!-- Required Permissions -->
+        <Border Background="#252526" CornerRadius="8" Padding="14,12" Margin="0,0,0,20">
+            <StackPanel>
+                <TextBlock Text="Required Permissions — Each Account Must Have"
+                           Foreground="#AAA" FontSize="11" Margin="0,0,0,10"/>
+
+                <!-- group-members-viewall -->
+                <Border Background="#2D2D30" CornerRadius="6" Padding="12,9" Margin="0,0,0,6">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Background="#7C4DFF" CornerRadius="5"
+                                Width="32" Height="32" Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="👥" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="group-members-viewall"
+                                       Foreground="#A78BFA" FontSize="12" FontFamily="Consolas" FontWeight="SemiBold"/>
+                            <TextBlock Text="Required to load the member list into DB — skips users already in the group before sending invites."
+                                       Foreground="#888" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- group-invites-manage -->
+                <Border Background="#2D2D30" CornerRadius="6" Padding="12,9" Margin="0,0,0,6">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Background="#7C4DFF" CornerRadius="5"
+                                Width="32" Height="32" Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="✉" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="group-invites-manage"
+                                       Foreground="#A78BFA" FontSize="12" FontFamily="Consolas" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- group-join-requests-manage -->
+                <Border Background="#2D2D30" CornerRadius="6" Padding="12,9">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Background="#7C4DFF" CornerRadius="5"
+                                Width="32" Height="32" Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="✔" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="group-join-requests-manage"
+                                       Foreground="#A78BFA" FontSize="12" FontFamily="Consolas" FontWeight="SemiBold"/>
+                            <TextBlock Text="Required only if using the Auto Join Request Accepter feature."
+                                       Foreground="#888" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+            </StackPanel>
+        </Border>
+
+        <!-- Close Button -->
+        <Button Content="Close" HorizontalAlignment="Right"
+                Padding="24,8"
+                Background="#7C4DFF" Foreground="White"
+                BorderThickness="0"
+                FontSize="13" FontWeight="SemiBold"
+                Click="CloseButton_Click"/>
+
+    </StackPanel>
+</Window>

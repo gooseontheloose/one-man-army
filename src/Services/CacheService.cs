@@ -7,19 +7,19 @@ namespace VRCGroupTools.Services;
 public interface ICacheService
 {
     Task InitializeAsync();
-    
+
     // Generic cache operations
     Task SaveAsync<T>(string key, T data);
     Task<T?> LoadAsync<T>(string key);
     Task<bool> ExistsAsync(string key);
     Task DeleteAsync(string key);
     Task ClearAllAsync();
-    
+
     // Secure storage for credentials
     Task SaveSecureAsync(string key, string data);
     Task<string?> LoadSecureAsync(string key);
     Task ClearSecureAsync();
-    
+
     // Audit log specific
     Task SaveAuditLogsAsync(string groupId, List<AuditLogEntry> logs);
     Task<List<AuditLogEntry>> LoadAuditLogsAsync(string groupId);
@@ -30,11 +30,11 @@ public interface ICacheService
     Task<List<AuditLogEntry>> GetUnsentDiscordLogsAsync(string groupId, int limit = 100);
     Task MarkLogAsSentToDiscordAsync(string auditLogId);
     Task MarkLogsAsSentToDiscordAsync(IEnumerable<string> auditLogIds);
-    
+
     // Group Members
     Task SaveGroupMembersAsync(string groupId, List<GroupMemberInfo> members);
     Task<List<GroupMemberInfo>> LoadGroupMembersAsync(string groupId);
-    
+
     // Users
     Task SaveUserAsync(UserInfo user);
     Task<UserInfo?> LoadUserAsync(string userId);
@@ -97,6 +97,19 @@ public class CachedCredentials
     public string Password { get; set; } = string.Empty;
 }
 
+/// <summary>Health of a saved account's stored session.</summary>
+public enum AccountSessionStatus
+{
+    /// <summary>Not yet checked.</summary>
+    Unknown,
+    /// <summary>Session cookie was validated successfully.</summary>
+    Ok,
+    /// <summary>Cookie is expired but credentials are saved — silent re-login is possible.</summary>
+    NeedsReLogin,
+    /// <summary>Cookie is expired and no credentials are saved — manual 2FA needed.</summary>
+    NeedsManualAuth,
+}
+
 /// <summary>
 /// Cached session for auto-login
 /// </summary>
@@ -109,6 +122,90 @@ public class CachedSession
     public DateTime ExpiresAt { get; set; }
 }
 
+/// <summary>
+/// Registry of saved VRChat accounts (sessions). App group/settings stay shared; only auth is per-account.
+/// </summary>
+public class VrChatAccountRegistry
+{
+    public const string CacheKey = "vrchat_accounts_v1";
+
+    /// <summary>UserId of the account last successfully used (for auto-restore).</summary>
+    public string? LastActiveUserId { get; set; }
+
+    public List<SavedVrChatAccount> Accounts { get; set; } = [];
+}
+
+public class SavedVrChatAccount : System.ComponentModel.INotifyPropertyChanged
+{
+    public string UserId { get; set; } = string.Empty;
+    /// <summary>VRChat login username/email used on the login form.</summary>
+    public string LoginUsername { get; set; } = string.Empty;
+    public string? DisplayName { get; set; }
+    public DateTime LastUsedAtUtc { get; set; }
+    public bool HasRememberedCredentials { get; set; }
+
+    /// <summary>When true, this account is excluded from burst inviting until resumed.</summary>
+    private bool _isPausedForInviting;
+    public bool IsPausedForInviting
+    {
+        get => _isPausedForInviting;
+        set
+        {
+            if (_isPausedForInviting == value) return;
+            _isPausedForInviting = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsPausedForInviting)));
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(PauseButtonLabel)));
+        }
+    }
+
+    /// <summary>Runtime-only label for the pause/resume button — not persisted.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string PauseButtonLabel => IsPausedForInviting ? "Resume" : "Pause";
+
+    /// <summary>True when LoginUsername is non-empty and differs from DisplayName — drives the subtitle line in the dropdown.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsLoginUsernameDistinct =>
+        !string.IsNullOrWhiteSpace(LoginUsername) &&
+        !string.Equals(LoginUsername, DisplayName, StringComparison.OrdinalIgnoreCase);
+
+    private AccountSessionStatus _sessionStatus = AccountSessionStatus.Unknown;
+    /// <summary>Runtime-only session health — not persisted.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public AccountSessionStatus SessionStatus
+    {
+        get => _sessionStatus;
+        set
+        {
+            if (_sessionStatus == value) return;
+            _sessionStatus = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(SessionStatus)));
+        }
+    }
+
+    private string _trustRank = "Unknown";
+    /// <summary>Runtime-only VRChat trust rank — not persisted.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string TrustRank
+    {
+        get => _trustRank;
+        set
+        {
+            if (_trustRank == value) return;
+            _trustRank = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(TrustRank)));
+        }
+    }
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+}
+
+
+public static class VrChatAccountStorageKeys
+{
+    public static string SessionFor(string userId) => $"vrchat_account_session_{userId}";
+    public static string CredentialsFor(string userId) => $"vrchat_account_credentials_{userId}";
+}
+
 public class CacheService : ICacheService
 {
     private readonly IDatabaseService _db;
@@ -116,7 +213,7 @@ public class CacheService : ICacheService
     public CacheService(IDatabaseService databaseService)
     {
         _db = databaseService;
-        Console.WriteLine("[CACHE] CacheService initialized with DatabaseService (SQLite)");
+        LoggingService.Debug("CACHE", "CacheService initialized — backed by SQLite via DatabaseService");
     }
 
     public async Task InitializeAsync()
@@ -130,7 +227,7 @@ public class CacheService : ICacheService
     {
         var json = JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true });
         await _db.SaveSettingAsync(key, json);
-        Console.WriteLine($"[CACHE] Saved: {key}");
+        LoggingService.Debug("CACHE", $"Saved cache entry: {key}");
     }
 
     public async Task<T?> LoadAsync<T>(string key)
@@ -145,7 +242,7 @@ public class CacheService : ICacheService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[CACHE] Error loading {key}: {ex.Message}");
+            LoggingService.Error("CACHE", ex, $"Failed to deserialize cached entry for key '{key}'");
             return default;
         }
     }
@@ -160,12 +257,12 @@ public class CacheService : ICacheService
     {
         // Save empty value to effectively delete
         await _db.SaveSettingAsync(key, string.Empty);
-        Console.WriteLine($"[CACHE] Deleted: {key}");
+        LoggingService.Debug("CACHE", $"Deleted cache entry: {key}");
     }
 
     public async Task ClearAllAsync()
     {
-        Console.WriteLine("[CACHE] Clear all called - clearing secure storage");
+        LoggingService.Info("CACHE", "Clearing all secure storage entries from the database");
         await _db.ClearAllSecureAsync();
     }
 
@@ -176,20 +273,20 @@ public class CacheService : ICacheService
     public async Task SaveSecureAsync(string key, string data)
     {
         await _db.SaveSecureAsync(key, data);
-        Console.WriteLine($"[CACHE] Saved secure: {key}");
+        LoggingService.Debug("CACHE", $"Saved encrypted secure entry: {key}");
     }
 
     public async Task<string?> LoadSecureAsync(string key)
     {
         var result = await _db.GetSecureAsync(key);
-        Console.WriteLine($"[CACHE] Loaded secure {key}: {(result != null ? "found" : "not found")}");
+        LoggingService.Debug("CACHE", $"Loaded secure entry '{key}': {(result != null ? "found" : "not found")}");
         return result;
     }
 
     public async Task ClearSecureAsync()
     {
         await _db.ClearAllSecureAsync();
-        Console.WriteLine("[CACHE] Cleared all secure data");
+        LoggingService.Info("CACHE", "Cleared all secure data from the database");
     }
 
     #endregion
@@ -218,7 +315,7 @@ public class CacheService : ICacheService
     public async Task<List<AuditLogEntry>> LoadAuditLogsAsync(string groupId)
     {
         var entities = await _db.GetAuditLogsAsync(groupId);
-        return entities.Select(EntityToEntry).ToList();
+        return [.. entities.Select(EntityToEntry)];
     }
 
     public async Task<List<AuditLogEntry>> SearchAuditLogsAsync(
@@ -229,7 +326,7 @@ public class CacheService : ICacheService
         DateTime? toDate = null)
     {
         var entities = await _db.SearchAuditLogsAsync(groupId, searchQuery, eventType, fromDate, toDate);
-        return entities.Select(EntityToEntry).ToList();
+        return [.. entities.Select(EntityToEntry)];
     }
 
     public async Task<int> AppendAuditLogsAsync(string groupId, List<AuditLogEntry> newLogs)
@@ -268,7 +365,7 @@ public class CacheService : ICacheService
     public async Task<List<AuditLogEntry>> GetUnsentDiscordLogsAsync(string groupId, int limit = 100)
     {
         var entities = await _db.GetUnsentDiscordLogsAsync(groupId, limit);
-        return entities.Select(EntityToEntry).ToList();
+        return [.. entities.Select(EntityToEntry)];
     }
 
     public async Task MarkLogAsSentToDiscordAsync(string auditLogId)
@@ -335,22 +432,22 @@ public class CacheService : ICacheService
         });
 
         await _db.SaveGroupMembersAsync(entities);
-        Console.WriteLine($"[CACHE] Saved {members.Count} group members for {groupId}");
+        LoggingService.Debug("CACHE", $"Saved {members.Count} group member(s) for group {groupId}");
     }
 
     public async Task<List<GroupMemberInfo>> LoadGroupMembersAsync(string groupId)
     {
         var entities = await _db.GetGroupMembersAsync(groupId);
-        return entities.Select(e => new GroupMemberInfo
+        return [.. entities.Select(e => new GroupMemberInfo
         {
             UserId = e.UserId,
-            DisplayName = e.DisplayName,
+            DisplayName = e.DisplayName ?? string.Empty,
             ThumbnailUrl = e.ThumbnailUrl,
             RoleId = e.RoleId,
             RoleName = e.RoleName,
             JoinedAt = e.JoinedAt,
             HasBadge = e.HasBadge
-        }).ToList();
+        })];
     }
 
     #endregion
@@ -372,7 +469,7 @@ public class CacheService : ICacheService
         };
 
         await _db.SaveUserAsync(entity);
-        Console.WriteLine($"[CACHE] Saved user: {user.DisplayName}");
+        LoggingService.Debug("CACHE", $"Saved user profile to cache: {user.DisplayName} ({user.UserId})");
     }
 
     public async Task<UserInfo?> LoadUserAsync(string userId)

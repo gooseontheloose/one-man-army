@@ -1,7 +1,7 @@
-; VRC Group Tools Installer Script for Inno Setup
+; VRAccount Farm Manager Installer Script for Inno Setup
 ; Download Inno Setup from: https://jrsoftware.org/isinfo.php
 
-#define MyAppName "VRC Group Tools"
+#define MyAppName "VRAccount Farm Manager"
 #define MyAppVersion "1.1.9"
 #define MyAppPublisher "VRCGT"
 #define MyAppURL "https://github.com/Velvet-wings-studios/VRCGT"

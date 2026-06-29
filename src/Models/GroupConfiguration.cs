@@ -1,18 +1,22 @@
-using System;
+using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace VRCGroupTools.Models;
 
 /// <summary>
 /// Configuration for a single managed group
 /// </summary>
-public class GroupConfiguration
+public partial class GroupConfiguration : ObservableObject
 {
-    public string GroupId { get; set; } = string.Empty;
-    public string GroupName { get; set; } = string.Empty;
+    [ObservableProperty]
+    private string _groupId = string.Empty;
+
+    [ObservableProperty]
+    private string _groupName = string.Empty;
+
     public string? GroupIconUrl { get; set; }
     public DateTime AddedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LastAccessed { get; set; }
-    
+
     // Discord Webhook URLs per category
     public string? DiscordWebhookMemberEvents { get; set; }
     public string? DiscordWebhookRoleEvents { get; set; }
@@ -22,7 +26,7 @@ public class GroupConfiguration
     public string? DiscordWebhookAnnouncementEvents { get; set; }
     public string? DiscordWebhookGalleryEvents { get; set; }
     public string? DiscordWebhookPostEvents { get; set; }
-    
+
     // Discord Settings per group
     public string? DiscordWebhookUrl { get; set; } // Legacy - kept for migration
     public bool DiscordNotifyUserJoins { get; set; } = false;
@@ -64,7 +68,7 @@ public class GroupConfiguration
     public bool DiscordNotifyJoinRequests { get; set; } = false;
     public bool DiscordNotifyGalleryCreate { get; set; } = false;
     public bool DiscordNotifyGalleryDelete { get; set; } = false;
-    
+
     // Security Settings per group
     public bool SecurityMonitoringEnabled { get; set; } = false;
     public bool SecurityAutoRemoveRoles { get; set; } = true;
@@ -94,7 +98,21 @@ public class GroupConfiguration
     public bool SecurityNotifyDiscord { get; set; } = true;
     public bool SecurityLogAllActions { get; set; } = true;
     public string SecurityOwnerUserId { get; set; } = "";
-    
+
     // Display property for UI
-    public string DisplayName => string.IsNullOrWhiteSpace(GroupName) ? GroupId : $"{GroupName} ({GroupId})";
+    [System.Text.Json.Serialization.JsonIgnore]
+    [Newtonsoft.Json.JsonIgnore]
+    public string DisplayName => string.IsNullOrWhiteSpace(GroupName) ?
+        $"{GroupId}" :
+        $"{GroupName} ({GroupId})";
+
+    partial void OnGroupNameChanged(string value)
+    {
+        OnPropertyChanged(nameof(DisplayName));
+    }
+
+    partial void OnGroupIdChanged(string value)
+    {
+        OnPropertyChanged(nameof(DisplayName));
+    }
 }

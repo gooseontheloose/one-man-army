@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using System.Text;
-using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 using System.Runtime.InteropServices;
@@ -18,87 +16,51 @@ public partial class App : Application
 {
     private static int _handlingException;
 
-    [DllImport("kernel32.dll")]
-    private static extern bool AllocConsole();
-
-    [DllImport("kernel32.dll")]
-    private static extern bool FreeConsole();
-
-    public static IServiceProvider Services { get; private set; } = null!; 
-    public static string Version => "1.2.5";
+    public static IServiceProvider Services { get; private set; } = null!;
+    public static string Version => "1.0.0";
     public static string GitHubRepo => "Velvet-wings-studios/VRCGT";
     public static string BindingLogPath { get; private set; } = string.Empty;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        
+
         // Set up global exception handlers FIRST
         SetupExceptionHandlers();
 
-        // Initialize logging
         LoggingService.Initialize();
-        
-        LoggingService.Info("APP", "==================================================");
-        LoggingService.Info("APP", $"  VRC Group Tools v{Version} - Starting");
-        LoggingService.Info("APP", "==================================================");
-						LoggingService.Info("APP", $"GitHubRepo in use: {GitHubRepo}");
+        LoggingService.Info("APP", $"VRC Inviter {Version} starting up");
+
         try
         {
+            LoggingService.Debug("APP", "Registering services...");
             var services = new ServiceCollection();
             ConfigureServices(services);
             Services = services.BuildServiceProvider();
-            
-            LoggingService.Debug("APP", "Services configured");
 
-            // Apply saved theme early
-            var settingsService = Services.GetRequiredService<ISettingsService>();
-            ApplyTheme(settingsService.Settings.Theme);
-            
-            // Allocate console if debug mode is enabled
-            if (settingsService.Settings.ShowConsoleWindow)
-            {
-                AllocConsole();
-                LoggingService.Info("APP", "Console window enabled via settings");
-            }
-            
-            // Initialize database (runs schema migrations)
-            LoggingService.Debug("APP", "Initializing SQLite database...");
+            ApplyTheme("Dark");
+
+            LoggingService.Debug("APP", "Initializing database...");
             var databaseService = Services.GetRequiredService<IDatabaseService>();
             await databaseService.InitializeAsync();
-            LoggingService.Debug("APP", "Database initialized");
 
-            // Prevent app from shutting down when the update prompt (the only window) closes
-            ShutdownMode = ShutdownMode.OnExplicitShutdown;
-
-            // Check for updates BEFORE showing login window (to block startup if update needed)
-            bool updateInitiated = await CheckForUpdatesAsync();
-            if (updateInitiated)
-            {
-                LoggingService.Info("APP", "Update initiated, shutting down...");
-                return;
-            }
-
-            // Restore normal shutdown behavior
             ShutdownMode = ShutdownMode.OnLastWindowClose;
 
-            // Create and show the login window
-            LoggingService.Debug("APP", "Creating LoginWindow...");
+            LoggingService.Success("APP", "Startup complete — awaiting login");
             var loginWindow = new Views.LoginWindow();
-            LoggingService.Debug("APP", "Showing LoginWindow...");
             loginWindow.Show();
         }
         catch (Exception ex)
         {
             LoggingService.Error("APP", ex, "Fatal error during startup");
             var crashFile = LoggingService.WriteCrashReport(ex, "Application Startup");
-            
+
             MessageBox.Show(
                 $"Fatal error during startup:\n\n{ex.Message}\n\nCrash report saved to:\n{crashFile}",
                 "Startup Error",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
-            
+
             Shutdown();
         }
     }
@@ -107,10 +69,10 @@ public partial class App : Application
     {
         // Handle exceptions on the UI thread
         DispatcherUnhandledException += OnDispatcherUnhandledException;
-        
+
         // Handle exceptions from background threads
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
-        
+
         // Handle Task exceptions
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
     }
@@ -206,11 +168,13 @@ public partial class App : Application
         }
     }
 
-    protected override void OnExit(ExitEventArgs e)
+    protected override async void OnExit(ExitEventArgs e)
     {
         try
         {
-            Services.GetService<IDiscordPresenceService>()?.Dispose();
+            var queueService = Services.GetService<IGroupInviteQueueService>();
+            if (queueService != null)
+                await queueService.PersistQueueAsync();
         }
         catch { }
         LoggingService.Info("APP", "Application exiting");
@@ -236,99 +200,31 @@ public partial class App : Application
         // Database & Cache
         services.AddSingleton<IDatabaseService, DatabaseService>();
         services.AddSingleton<ICacheService, CacheService>();
-        
+
         // Services
         services.AddSingleton<IVRChatApiService, VRChatApiService>();
-		services.AddTransient<InviteToGroupViewModel>();
-        services.AddSingleton<ISettingsService, SettingsService>();
-        services.AddSingleton<IUpdateService, UpdateService>();
-        services.AddSingleton<ISecurityMonitorService, SecurityMonitorService>();
-        services.AddSingleton<IMemberBackupService, MemberBackupService>();
-        services.AddSingleton<IAuditLogService, AuditLogService>();
-        services.AddSingleton<IDiscordWebhookService, DiscordWebhookService>();
-        services.AddSingleton<IDiscordPresenceService, DiscordPresenceService>();
-        services.AddSingleton<ICalendarEventService, CalendarEventService>();
-        services.AddSingleton<IModerationService, ModerationService>();
-        services.AddSingleton<IAutoCloserService, AutoCloserService>();
-
-        // ViewModels - use Singleton for ViewModels that need event subscriptions
+        services.AddSingleton<AccountRateLimiter>();
+        services.AddSingleton<IGroupInviteQueueService, GroupInviteQueueService>();
+        services.AddSingleton<IInviteSessionTracker, InviteSessionTracker>();
+        services.AddSingleton<IExportService, ExportService>();
+        // ViewModels
         services.AddSingleton<LoginViewModel>();
         services.AddSingleton<MainViewModel>();
-        services.AddTransient<BadgeScannerViewModel>();
-        services.AddTransient<UserSearchViewModel>(sp => 
-            new UserSearchViewModel(
-                sp.GetRequiredService<IVRChatApiService>(),
-                sp.GetRequiredService<MainViewModel>()));
-        services.AddTransient<AuditLogViewModel>();
-        services.AddTransient<CalendarEventViewModel>();
-        services.AddTransient<DiscordSettingsViewModel>();
-        services.AddTransient<SecuritySettingsViewModel>();
-        services.AddTransient<InstanceCreatorViewModel>();
-        services.AddTransient<MembersListViewModel>();
-        services.AddTransient<BansListViewModel>();
-        services.AddTransient<MemberBackupViewModel>();
         services.AddTransient<GroupInfoViewModel>();
-        services.AddTransient<GroupPostsViewModel>();
-        services.AddTransient<KillSwitchViewModel>();
-        services.AddTransient<AppSettingsViewModel>();
-        services.AddSingleton<IInstanceInviterService, InstanceInviterService>();
-        services.AddTransient<InstanceInviterViewModel>();
-        services.AddTransient<FriendInviterViewModel>();
-        services.AddTransient<GameLogViewModel>();
         services.AddTransient<InviterHubViewModel>();
         services.AddTransient<GroupJoinRequestsViewModel>();
-        services.AddTransient<AutoCloserViewModel>();
-        
-        LoggingService.Debug("APP", "All services registered");
+        services.AddTransient<VrcxDumperViewModel>();
+        services.AddTransient<InviteFromFileViewModel>();
+        services.AddTransient<GroupJoinerViewModel>();
+        services.AddTransient<MultiAcceptViewModel>();
+        services.AddTransient<ReportHubViewModel>();
+        services.AddTransient<FriendSpamViewModel>();
+        services.AddTransient<AvatarSyncViewModel>();
+        services.AddSingleton<AccountManagementViewModel>();
+        services.AddSingleton<InviteConsoleViewModel>();
+        services.AddSingleton<ListCombinerViewModel>();
     }
 
-    private async Task<bool> CheckForUpdatesAsync()
-    {
-        try
-        {
-            LoggingService.Debug("APP", "Checking for updates...");
-            var updateService = Services.GetRequiredService<IUpdateService>();
-            var hasUpdate = await updateService.CheckForUpdateAsync();
-            
-            if (hasUpdate)
-            {
-                LoggingService.Info("APP", $"Update available: v{updateService.LatestVersion}");
-                
-                // Show custom update prompt on UI thread (synchronously blocking)
-                bool shouldUpdate = false;
-                Current.Dispatcher.Invoke(() =>
-                {
-                    var updatePrompt = new Views.UpdatePromptWindow
-                    {
-                        CurrentVersion = $"v{Version}",
-                        LatestVersion = $"v{updateService.LatestVersion}",
-                        WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                        Topmost = true
-                    };
-
-                    // ShowDialog() blocks until user responds
-                    shouldUpdate = updatePrompt.ShowDialog() == true && updatePrompt.ShouldUpdate;
-                });
-
-                if (shouldUpdate)
-                {
-                    LoggingService.Info("APP", "User accepted update, starting download...");
-                    await updateService.DownloadAndInstallUpdateAsync();
-                    return true;
-                }
-            }
-            else
-            {
-                LoggingService.Debug("APP", "No updates available");
-            }
-        }
-        catch (Exception ex)
-        {
-            LoggingService.Warn("APP", $"Update check failed: {ex.Message}");
-        }
-        
-        return false;
-    }
 }
 
 // Writes WPF binding trace output through LoggingService so it is visible in the terminal/logs.

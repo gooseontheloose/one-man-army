@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Navigation;
 using Microsoft.Extensions.DependencyInjection;
+using VRCGroupTools.Services;
 using VRCGroupTools.ViewModels;
 
 namespace VRCGroupTools.Views;
@@ -12,24 +13,19 @@ public partial class MainWindow : Window
     private readonly MainViewModel _viewModel;
 
     public MainWindow()
-{
-    Console.WriteLine("[DEBUG] MainWindow constructor starting...");
+    {
+        LoggingService.Debug("MAIN-WIN", "Main window loading...");
 
-    _viewModel = App.Services.GetRequiredService<MainViewModel>();
-    Console.WriteLine("[DEBUG] MainViewModel retrieved");
+        _viewModel = App.Services.GetRequiredService<MainViewModel>();
+        _viewModel.Initialize();
+        DataContext = _viewModel;
+        InitializeComponent();
 
-    _viewModel.Initialize(); // ✅ MainViewModel handles ALL child VMs
-    Console.WriteLine("[DEBUG] MainViewModel initialized");
+        _viewModel.LogoutRequested += OnLogoutRequested;
+        Loaded += MainWindow_Loaded;
 
-    DataContext = _viewModel;
-    Console.WriteLine("[DEBUG] DataContext set");
-
-    InitializeComponent();
-    Console.WriteLine("[DEBUG] MainWindow InitializeComponent done");
-
-    _viewModel.LogoutRequested += OnLogoutRequested;
-    Console.WriteLine("[DEBUG] MainWindow constructor completed");
-}
+        LoggingService.Debug("MAIN-WIN", "Main window ready");
+    }
 
     private void OnLogoutRequested()
     {
@@ -37,6 +33,27 @@ public partial class MainWindow : Window
         loginWindow.Show();
         _viewModel.LogoutRequested -= OnLogoutRequested;
         Close();
+    }
+
+    private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        // Defer the modal dialog until after the Loaded event (and the full window-open/login
+        // transition) finishes pumping. Calling ShowDialog() synchronously inside Loaded while
+        // we are still inside the async LoginSuccessful→Show() call chain causes the dispatcher
+        // to enter a nested pump that blocks the UI thread (visible as a hard freeze after 2FA).
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+            new Action(ShowInformationWindow));
+    }
+
+    private void InfoButton_Click(object sender, RoutedEventArgs e)
+    {
+        ShowInformationWindow();
+    }
+
+    private void ShowInformationWindow()
+    {
+        var infoWindow = new InformationWindow { Owner = this };
+        infoWindow.ShowDialog();
     }
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)

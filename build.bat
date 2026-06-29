@@ -1,6 +1,6 @@
 @echo off
 echo ============================================
-echo   VRC Group Tools - Build Script
+echo   VRAccount Farm Manager - Build Script
 echo ============================================
 echo.
 

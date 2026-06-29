@@ -1,6 +1,6 @@
 @echo off
 echo ============================================
-echo   VRC Group Tools - Setup Instructions
+echo   VRAccount Farm Manager - Setup Instructions
 echo ============================================
 echo.
 echo You need to install the .NET 8 SDK to build this project.

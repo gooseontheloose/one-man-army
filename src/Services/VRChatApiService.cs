@@ -4,7 +4,6 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.IO;
-using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -17,13 +16,27 @@ public interface IVRChatApiService
     string? CurrentUserDisplayName { get; }
     string? CurrentUserProfilePicUrl { get; }
     string? CurrentGroupId { get; set; }
-    Task<LoginResult> LoginAsync(string username, string password);
+    Task<LoginResult> LoginAsync(string username, string password, bool keep2FACookie = false);
     Task<LoginResult> Verify2FAAsync(string code, string authType);
-    Task<LoginResult> RestoreSessionAsync(string authCookie, string? twoFactorCookie);
-    Task<List<GroupMember>> GetGroupMembersAsync(string groupId, Action<int, int>? progressCallback = null);
+    Task<LoginResult> RestoreSessionAsync(string authCookie, string? twoFactorCookie, string? username = null, string? password = null);
+    Task<List<GroupMember>> GetGroupMembersAsync(string groupId, Action<int, int>? progressCallback = null, List<HttpClient>? burstClients = null);
     Task<List<GroupBanEntry>> GetGroupBansAsync(string groupId, Action<int, int>? progressCallback = null);
     Task<GroupInfo?> GetGroupAsync(string groupId);
-    Task<bool> SendGroupInviteAsync(string groupId, string userId);
+    Task<bool> SendGroupInviteAsync(
+        string groupId,
+        string userId,
+        CancellationToken cancellationToken = default,
+        Func<bool>? shouldAbortRateLimitBackoff = null,
+        Func<bool>? isInviteQueuePaused = null,
+        Action<bool>? onRateLimitWaitingChanged = null);
+    Task<(bool Success, string? ErrorReason)> SendGroupInviteWithReasonAsync(
+        string groupId,
+        string userId,
+        CancellationToken cancellationToken = default,
+        Func<bool>? shouldAbortRateLimitBackoff = null,
+        Func<bool>? isInviteQueuePaused = null,
+        Action<bool>? onRateLimitWaitingChanged = null);
+    Task<List<GroupInviteSent>> GetGroupInvitesSentAsync(string groupId, Action<int, int>? progressCallback = null, List<HttpClient>? burstClients = null);
     Task<GroupPostResult?> CreateGroupPostAsync(string groupId, string title, string text, IEnumerable<string>? roleIds = null, string visibility = "public", bool sendNotification = true, string? imageId = null);
     Task<UserDetails?> GetUserAsync(string userId);
     Task<List<UserSearchResult>> SearchUsersAsync(string query);
@@ -48,6 +61,8 @@ public interface IVRChatApiService
     Task<bool> AssignGroupRoleAsync(string groupId, string userId, string roleId);
     Task<bool> RemoveGroupRoleAsync(string groupId, string userId, string roleId);
     Task<bool> RemoveGroupMemberRoleAsync(string groupId, string userId, string roleId);
+    Task<GroupRole?> CreateGroupRoleAsync(string groupId, string name, string? description = null);
+    Task<bool> JoinGroupAsync(string groupId);
     Task<bool> KickGroupMemberAsync(string groupId, string userId, string? reason = null, string? description = null);
     Task<bool> BanGroupMemberAsync(string groupId, string userId, string? reason = null, string? description = null);
     Task<bool> WarnUserAsync(string groupId, string userId, string reason, string? description = null);
@@ -70,7 +85,13 @@ public interface IVRChatApiService
     Task<bool> DeleteGroupInstanceAsync(string groupId, string instanceId);
     string? GetAuthCookie();
     string? GetTwoFactorCookie();
+    /// <summary>Clears auth cookies and user identity. Preserves CurrentGroupId for shared app context.</summary>
+    void ClearAuthenticationState();
+    /// <summary>Same as <see cref="ClearAuthenticationState"/> (explicit name for account switching).</summary>
+    void PrepareForAccountSwitch();
     void Logout();
+    /// <summary>Probes the primary account session to check if it is currently rate-limited (HTTP 429).</summary>
+    Task<bool> IsRateLimitedAsync();
 }
 
 public class InstanceCreateResult
@@ -111,9 +132,9 @@ public class GroupInfo
     public string? Privacy { get; set; }
     public string? OwnerId { get; set; }
     public DateTime? CreatedAt { get; set; }
-    public List<string> Links { get; set; } = new();
-    public List<string> Rules { get; set; } = new();
-    public List<string> GalleryImageUrls { get; set; } = new();
+    public List<string> Links { get; set; } = [];
+    public List<string> Rules { get; set; } = [];
+    public List<string> GalleryImageUrls { get; set; } = [];
 }
 
 public class GroupPostResult
@@ -125,6 +146,12 @@ public class GroupPostResult
     public string? ImageId { get; set; }
 }
 
+public class GroupInviteSent
+{
+    public string UserId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+}
+
 public class GroupPost
 {
     public string Id { get; set; } = string.Empty;
@@ -132,7 +159,7 @@ public class GroupPost
     public string AuthorId { get; set; } = string.Empty;
     public string? EditorId { get; set; }
     public string Visibility { get; set; } = "public";
-    public List<string> RoleIds { get; set; } = new();
+    public List<string> RoleIds { get; set; } = [];
     public string Title { get; set; } = string.Empty;
     public string Text { get; set; } = string.Empty;
     public string? ImageId { get; set; }
@@ -164,6 +191,7 @@ public class VRChatApiService : IVRChatApiService
     public VRChatApiService()
     {
         _cookieContainer = new CookieContainer();
+        _cookieContainer.Add(new Uri(BaseUrl), new Cookie("mac", GetMacAddress(), "/", ".vrchat.cloud"));
         var handler = new HttpClientHandler
         {
             CookieContainer = _cookieContainer,
@@ -177,8 +205,35 @@ public class VRChatApiService : IVRChatApiService
         };
 
         // VRChat requires a proper User-Agent
-        _httpClient.DefaultRequestHeaders.Add("User-Agent", "VRCGT/1.0.1 (https://github.com/VRCGT)");
+        _httpClient.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
         _httpClient.DefaultRequestHeaders.Add("Accept", "application/json");
+    }
+
+    private string GetMacAddress()
+    {
+        try
+        {
+            var appDataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VRCGroupTools");
+            Directory.CreateDirectory(appDataPath);
+            var macFilePath = Path.Combine(appDataPath, "mac.txt");
+
+            if (File.Exists(macFilePath))
+            {
+                var existingMac = File.ReadAllText(macFilePath).Trim();
+                if (!string.IsNullOrWhiteSpace(existingMac))
+                {
+                    return existingMac;
+                }
+            }
+
+            var newMac = Guid.NewGuid().ToString();
+            File.WriteAllText(macFilePath, newMac);
+            return newMac;
+        }
+        catch
+        {
+            return "vrcgt_default_mac";
+        }
     }
 
     private async Task RateLimitAsync()
@@ -189,6 +244,45 @@ public class VRChatApiService : IVRChatApiService
             await Task.Delay(RateLimitDelayMs - (int)elapsed.TotalMilliseconds);
         }
         _lastRequestTime = DateTime.Now;
+    }
+
+    private static DateTime _burstRateLimitResetTime = DateTime.MinValue;
+    private static readonly SemaphoreSlim _burstPacingSemaphore = new(1, 1);
+
+    private async Task WaitForBurstPacingAsync(HttpClient client, int index)
+    {
+        while (true)
+        {
+            var now = DateTime.Now;
+            var reset = _burstRateLimitResetTime;
+            if (now < reset)
+            {
+                var waitTime = reset - now;
+                await Task.Delay(waitTime);
+                await Task.Delay(index * 500); // Stagger wakeups
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        await _burstPacingSemaphore.WaitAsync();
+        try
+        {
+            if (client == _httpClient)
+            {
+                await RateLimitAsync();
+            }
+            else
+            {
+                await Task.Delay(250); // Inter-request pacing across burst clients
+            }
+        }
+        finally
+        {
+            _burstPacingSemaphore.Release();
+        }
     }
 
     private async Task<HttpResponseMessage> SendJsonAsync(HttpMethod method, string url, object? payload)
@@ -216,9 +310,9 @@ public class VRChatApiService : IVRChatApiService
         if (content != null)
         {
             var truncated = content.Length > LogBodyLimit
-                ? content.Substring(0, LogBodyLimit) + " ... [truncated]"
+                ? content[..LogBodyLimit] + " ... [truncated]"
                 : content;
-            LoggingService.Debug(tag, $"Body {Math.Min(content.Length, LogBodyLimit)}/{content.Length} chars: {truncated}");
+            LoggingService.Trace(tag, $"Body {Math.Min(content.Length, LogBodyLimit)}/{content.Length} chars: {truncated}");
         }
     }
 
@@ -241,30 +335,38 @@ public class VRChatApiService : IVRChatApiService
         };
     }
 
-    public async Task<LoginResult> LoginAsync(string username, string password)
+    public async Task<LoginResult> LoginAsync(string username, string password, bool keep2FACookie = false)
     {
-        Console.WriteLine($"[API] LoginAsync called for user: {username}");
-        
+        LoggingService.Debug("API", $"LoginAsync called — user: {username}{(keep2FACookie ? " (keeping 2FA cookie)" : "")}");
+
         try
         {
             await RateLimitAsync();
 
+            // Preserve the existing 2FA token before clearing state so we can restore it afterwards
+            var preserved2FA = keep2FACookie ? _twoFactorToken : null;
+            if (!keep2FACookie)
+            {
+                _twoFactorToken = null;
+                // Expire any stored twoFactorAuth cookie so it doesn't interfere
+                var existingCookies = _cookieContainer.GetCookies(new Uri(BaseUrl));
+                foreach (Cookie c in existingCookies)
+                    if (c.Name == "twoFactorAuth") c.Expired = true;
+            }
+
             var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}"));
-            Console.WriteLine("[API] Credentials encoded");
-            
-            var request = new HttpRequestMessage(HttpMethod.Get, $"auth/user?apiKey={ApiKey}");
+
+            var request = new HttpRequestMessage(HttpMethod.Get, $"auth/user?apiKey={ApiKey}&mac={GetMacAddress()}");
             request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
-            Console.WriteLine($"[API] Sending request to: {_httpClient.BaseAddress}auth/user?apiKey={ApiKey}");
 
             var response = await _httpClient.SendAsync(request);
             var content = await response.Content.ReadAsStringAsync();
 
-            Console.WriteLine($"[API] Response status: {response.StatusCode}");
-            Console.WriteLine($"[API] Response body: {content}");
-
             if (!response.IsSuccessStatusCode)
             {
                 var errorObj = JsonConvert.DeserializeObject<JObject>(content);
+                // Restore 2FA token so the caller can still use it
+                if (keep2FACookie && preserved2FA != null) _twoFactorToken = preserved2FA;
                 return new LoginResult
                 {
                     Success = false,
@@ -277,8 +379,36 @@ public class VRChatApiService : IVRChatApiService
             // Check for 2FA requirement
             if (data?["requiresTwoFactorAuth"] != null)
             {
-                var types = data["requiresTwoFactorAuth"]!.ToObject<List<string>>() ?? new List<string>();
-                Console.WriteLine($"[API] 2FA required, types: {string.Join(", ", types)}");
+                var types = data["requiresTwoFactorAuth"]!.ToObject<List<string>>() ?? [];
+
+                // If we have the 2FA cookie, re-inject it and retry auth/user to bypass the prompt
+                if (keep2FACookie && !string.IsNullOrEmpty(preserved2FA))
+                {
+                    LoggingService.Debug("API", "2FA challenge detected but preserved cookie found — re-injecting and retrying auth");
+                    _twoFactorToken = preserved2FA;
+                    _cookieContainer.Add(new Uri(BaseUrl),
+                        new Cookie("twoFactorAuth", preserved2FA, "/", ".vrchat.cloud"));
+
+                    await RateLimitAsync();
+                    var retryRequest = new HttpRequestMessage(HttpMethod.Get, $"auth/user?apiKey={ApiKey}&mac={GetMacAddress()}");
+                    retryRequest.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
+                    var retryResponse = await _httpClient.SendAsync(retryRequest);
+                    var retryContent = await retryResponse.Content.ReadAsStringAsync();
+
+                    if (retryResponse.IsSuccessStatusCode)
+                    {
+                        var retryData = JsonConvert.DeserializeObject<JObject>(retryContent);
+                        if (retryData?["requiresTwoFactorAuth"] == null)
+                        {
+                            // Success — the preserved 2FA cookie was accepted
+                            data = retryData;
+                            goto loginSucceeded;
+                        }
+                    }
+                    LoggingService.Warn("API", "Preserved 2FA cookie was rejected — user must re-authenticate manually");
+                }
+
+                LoggingService.Info("API", $"Login requires 2FA — available methods: {string.Join(", ", types)}");
                 return new LoginResult
                 {
                     Success = false,
@@ -288,6 +418,7 @@ public class VRChatApiService : IVRChatApiService
                 };
             }
 
+            loginSucceeded:
             // Login successful
             CurrentUserId = data?["id"]?.ToString();
             CurrentUserDisplayName = data?["displayName"]?.ToString();
@@ -299,8 +430,7 @@ public class VRChatApiService : IVRChatApiService
                     ?? data?["currentAvatarImageUrl"]?.ToString();
             }
             IsLoggedIn = true;
-            Console.WriteLine($"[API] Login successful! User: {CurrentUserDisplayName} ({CurrentUserId})");
-            Console.WriteLine($"[API] Profile pic: {CurrentUserProfilePicUrl}");
+            LoggingService.Success("API", $"Login successful — user: {CurrentUserDisplayName} ({CurrentUserId})");
 
             // Store auth cookie
             var cookies = _cookieContainer.GetCookies(new Uri(BaseUrl));
@@ -309,7 +439,6 @@ public class VRChatApiService : IVRChatApiService
                 if (cookie.Name == "auth")
                 {
                     _authToken = cookie.Value;
-                    Console.WriteLine("[API] Auth cookie stored");
                     break;
                 }
             }
@@ -324,7 +453,7 @@ public class VRChatApiService : IVRChatApiService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[API] Login exception: {ex}");
+            LoggingService.Error("API", ex, "LoginAsync threw an unexpected exception");
             return new LoginResult
             {
                 Success = false,
@@ -348,7 +477,7 @@ public class VRChatApiService : IVRChatApiService
             };
 
             var payload = JsonConvert.SerializeObject(new { code });
-            var request = new HttpRequestMessage(HttpMethod.Post, $"{endpoint}?apiKey={ApiKey}")
+            var request = new HttpRequestMessage(HttpMethod.Post, $"{endpoint}?apiKey={ApiKey}&mac={GetMacAddress()}")
             {
                 Content = new StringContent(payload, Encoding.UTF8, "application/json")
             };
@@ -356,8 +485,7 @@ public class VRChatApiService : IVRChatApiService
             var response = await _httpClient.SendAsync(request);
             var content = await response.Content.ReadAsStringAsync();
 
-            System.Diagnostics.Debug.WriteLine($"[2FA] Status: {response.StatusCode}");
-            System.Diagnostics.Debug.WriteLine($"[2FA] Response: {content}");
+            LoggingService.Debug("API", $"2FA verification response: {response.StatusCode}");
 
             if (!response.IsSuccessStatusCode)
             {
@@ -373,7 +501,7 @@ public class VRChatApiService : IVRChatApiService
             {
                 // Now get user info
                 await RateLimitAsync();
-                var userResponse = await _httpClient.GetAsync($"auth/user?apiKey={ApiKey}");
+                var userResponse = await _httpClient.GetAsync($"auth/user?apiKey={ApiKey}&mac={GetMacAddress()}");
                 var userContent = await userResponse.Content.ReadAsStringAsync();
                 var userData = JsonConvert.DeserializeObject<JObject>(userContent);
 
@@ -413,82 +541,137 @@ public class VRChatApiService : IVRChatApiService
         }
     }
 
-    public async Task<List<GroupMember>> GetGroupMembersAsync(string groupId, Action<int, int>? progressCallback = null)
+    public async Task<List<GroupMember>> GetGroupMembersAsync(string groupId, Action<int, int>? progressCallback = null, List<HttpClient>? burstClients = null)
     {
         var members = new List<GroupMember>();
-        int offset = 0;
+        int currentOffset = 0;
         const int limit = 100;
         int total = 0;
-        int transientFailures = 0;
+        bool hasMore = true;
+
+        var clients = (burstClients != null && burstClients.Count > 0) ? burstClients : new List<HttpClient> { _httpClient };
+        int lastPausedAt = 0;
+        const int fetchPauseEvery = 4000;
+        const int fetchPauseSeconds = 60;
 
         try
         {
-            while (true)
+            while (hasMore)
             {
-                await RateLimitAsync();
+                var tasks = new List<Task>();
+                var batchResults = new List<GroupMember>[clients.Count];
+                var gotFewerThanLimit = false;
 
-                var url = $"groups/{groupId}/members?apiKey={ApiKey}&n={limit}&offset={offset}";
-                var response = await _httpClient.GetAsync(url);
-
-                if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                for (int i = 0; i < clients.Count; i++)
                 {
-                    var retryAfter = response.Headers.RetryAfter?.Delta?.TotalSeconds;
-                    var delaySeconds = retryAfter.HasValue ? Math.Max(1, (int)retryAfter.Value) : 30;
-                    Console.WriteLine($"[MEMBERS] Rate limited. Waiting {delaySeconds}s before retry...");
-                    await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
-                    continue; // retry same offset
+                    if (!hasMore) break;
+                    
+                    int offset = currentOffset;
+                    currentOffset += limit;
+
+                    var client = clients[i];
+                    int index = i;
+
+                    tasks.Add(Task.Run(async () => 
+                    {
+                        int rateLimitRetries = 0;
+                        while (true)
+                        {
+                            await WaitForBurstPacingAsync(client, index);
+
+                            var url = $"groups/{groupId}/members?apiKey={ApiKey}&n={limit}&offset={offset}";
+                            var response = await client.GetAsync(url);
+
+                            if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                            {
+                                LoggingService.Warn("API", $"[GetGroupMembers] Rate limited (HTTP 429) for group {groupId}.");
+                                rateLimitRetries++;
+                                if (rateLimitRetries >= 5)
+                                {
+                                    hasMore = false;
+                                    break;
+                                }
+                                if (DateTime.Now > _burstRateLimitResetTime)
+                                {
+                                    _burstRateLimitResetTime = DateTime.Now.AddSeconds(60);
+                                }
+                                await Task.Delay(TimeSpan.FromSeconds(60));
+                                continue;
+                            }
+                            rateLimitRetries = 0; // reset on success
+
+                            int transientFailures = 0;
+                            if ((int)response.StatusCode >= 500)
+                            {
+                                transientFailures++;
+                                if (transientFailures >= 3) break;
+                                await Task.Delay(TimeSpan.FromSeconds(5));
+                                continue;
+                            }
+
+                            if (!response.IsSuccessStatusCode)
+                            {
+                                break;
+                            }
+
+                            var content = await response.Content.ReadAsStringAsync();
+                            var data = JsonConvert.DeserializeObject<List<JObject>>(content);
+
+                            if (data == null || data.Count == 0)
+                            {
+                                gotFewerThanLimit = true;
+                                break;
+                            }
+
+                            var localMembers = new List<GroupMember>();
+                            foreach (var memberData in data)
+                            {
+                                localMembers.Add(new GroupMember
+                                {
+                                    UserId = memberData["userId"]?.ToString() ?? "",
+                                    DisplayName = memberData["user"]?["displayName"]?.ToString() ?? "Unknown",
+                                    JoinedAt = memberData["joinedAt"]?.ToString(),
+                                    RoleIds = memberData["roleIds"]?.ToObject<List<string>>() ?? []
+                                });
+                            }
+
+                            batchResults[index] = localMembers;
+
+                            if (data.Count < limit)
+                                gotFewerThanLimit = true;
+
+                            break;
+                        }
+                    }));
                 }
 
-                if ((int)response.StatusCode >= 500)
+                await Task.WhenAll(tasks);
+
+                foreach (var result in batchResults)
                 {
-                    transientFailures++;
-                    Console.WriteLine($"[MEMBERS] Server error {response.StatusCode} at offset {offset} (attempt {transientFailures}/3)");
-                    if (transientFailures >= 3)
+                    if (result != null)
                     {
-                        Console.WriteLine("[MEMBERS] Too many server errors, stopping member fetch.");
-                        break;
+                        members.AddRange(result);
                     }
-                    await Task.Delay(TimeSpan.FromSeconds(5));
-                    continue; // retry same offset
-                }
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    Console.WriteLine($"[MEMBERS] Error: {response.StatusCode} at offset {offset}");
-                    break;
-                }
-
-                var content = await response.Content.ReadAsStringAsync();
-                var data = JsonConvert.DeserializeObject<List<JObject>>(content);
-
-                if (data == null || data.Count == 0)
-                    break;
-
-                foreach (var memberData in data)
-                {
-                    var member = new GroupMember
-                    {
-                        UserId = memberData["userId"]?.ToString() ?? "",
-                        DisplayName = memberData["user"]?["displayName"]?.ToString() ?? "Unknown",
-                        JoinedAt = memberData["joinedAt"]?.ToString(),
-                        RoleIds = memberData["roleIds"]?.ToObject<List<string>>() ?? new List<string>()
-                    };
-                    members.Add(member);
                 }
 
                 total = members.Count;
-                progressCallback?.Invoke(total, -1); // -1 means unknown total
-                Console.WriteLine($"[MEMBERS] Fetched {data.Count} members (total so far: {total})");
+                progressCallback?.Invoke(total, -1);
 
-                if (data.Count < limit)
+                // Proactive cooldown every 4000 records to avoid rate limits
+                if (!gotFewerThanLimit && members.Count - lastPausedAt >= fetchPauseEvery)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(fetchPauseSeconds));
+                    lastPausedAt = members.Count;
+                }
+
+                if (gotFewerThanLimit)
                     break;
-
-                offset += limit;
             }
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[MEMBERS] Exception: {ex.Message}");
+            LoggingService.Error("Members", ex, "GetGroupMembersAsync failed");
         }
 
         return members;
@@ -510,7 +693,7 @@ public class VRChatApiService : IVRChatApiService
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    System.Diagnostics.Debug.WriteLine($"[BANS] Error: {response.StatusCode}");
+                    LoggingService.Warn("API", $"Failed to fetch group bans page — status: {response.StatusCode}");
                     break;
                 }
 
@@ -526,12 +709,12 @@ public class VRChatApiService : IVRChatApiService
                 {
                     // Determine if it's an instance ban by checking for instanceId
                     var isInstanceBan = banData["instanceId"] != null && !string.IsNullOrEmpty(banData["instanceId"]?.ToString());
-                    
+
                     // Check if user was a member by looking at the membershipStatus field
                     // If membershipStatus exists and isn't "notMember", they were a member
                     var membershipStatus = banData["membershipStatus"]?.ToString();
                     var wasMember = !string.IsNullOrEmpty(membershipStatus) && membershipStatus != "notMember";
-                    
+
                     var ban = new GroupBanEntry
                     {
                         UserId = banData["userId"]?.ToString() ?? string.Empty,
@@ -557,7 +740,7 @@ public class VRChatApiService : IVRChatApiService
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[BANS] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, "Exception while fetching group bans");
         }
 
         return bans;
@@ -648,7 +831,7 @@ public class VRChatApiService : IVRChatApiService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"GetGroupAsync exception for group {groupId}");
             return null;
         }
     }
@@ -657,13 +840,13 @@ public class VRChatApiService : IVRChatApiService
     {
         var manageableGroups = new List<GroupInfo>();
         var processedGroupIds = new HashSet<string>(); // Track processed groups to avoid duplicates
-        
+
         try
         {
             // Get the current user's ID
             await RateLimitAsync();
-            var userResponse = await _httpClient.GetAsync($"auth/user?apiKey={ApiKey}");
-            
+            var userResponse = await _httpClient.GetAsync($"auth/user?apiKey={ApiKey}&mac={GetMacAddress()}");
+
             if (!userResponse.IsSuccessStatusCode)
             {
                 LoggingService.Debug("API", $"Failed to get user info: {userResponse.StatusCode}");
@@ -672,7 +855,7 @@ public class VRChatApiService : IVRChatApiService
 
             var userContent = await userResponse.Content.ReadAsStringAsync();
             var userData = JsonConvert.DeserializeObject<JObject>(userContent);
-            
+
             if (userData == null)
             {
                 return manageableGroups;
@@ -687,12 +870,12 @@ public class VRChatApiService : IVRChatApiService
             // Fetch user's groups - basic list includes ownerId
             int offset = 0;
             const int limit = 100;
-            
+
             while (true)
             {
                 await RateLimitAsync();
                 var groupsResponse = await _httpClient.GetAsync($"users/{userId}/groups?apiKey={ApiKey}&n={limit}&offset={offset}");
-                
+
                 if (!groupsResponse.IsSuccessStatusCode)
                 {
                     LoggingService.Debug("API", $"Failed to get user groups: {groupsResponse.StatusCode}");
@@ -701,12 +884,12 @@ public class VRChatApiService : IVRChatApiService
 
                 var groupsContent = await groupsResponse.Content.ReadAsStringAsync();
                 var groupsData = JsonConvert.DeserializeObject<List<JObject>>(groupsContent);
-                
+
                 if (groupsData == null || groupsData.Count == 0)
                 {
                     break;
                 }
-                
+
                 // Process groups - check ownership directly from this response
                 foreach (var groupData in groupsData)
                 {
@@ -719,19 +902,19 @@ public class VRChatApiService : IVRChatApiService
                         var groupId = groupData["groupId"]?.ToString(); // This is the actual group ID
                         var groupName = groupData["name"]?.ToString();
                         var ownerId = groupData["ownerId"]?.ToString();
-                        
+
                         // Skip if we've already processed this group or missing group ID
                         if (string.IsNullOrEmpty(groupId) || processedGroupIds.Contains(groupId))
                         {
                             continue;
                         }
-                        
+
                         // Only add groups where user is the owner
                         if (ownerId == userId)
                         {
                             processedGroupIds.Add(groupId); // Mark as processed
                             LoggingService.Info("API", $"✓ {groupName}: User is OWNER");
-                            
+
                             // Parse group info
                             var links = new List<string>();
                             if (groupData["links"] is JArray linkArr)
@@ -827,48 +1010,43 @@ public class VRChatApiService : IVRChatApiService
     {
         try
         {
-            Console.WriteLine($"[API] GetUserAsync called for: {userId}");
+            LoggingService.Debug("API", $"GetUserAsync — fetching profile for user {userId}");
             await RateLimitAsync();
 
-            Console.WriteLine($"[API] Making request: users/{userId}");
             var response = await _httpClient.GetAsync($"users/{userId}?apiKey={ApiKey}");
-            Console.WriteLine($"[API] Response status: {response.StatusCode}");
-            
+
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[API] GetUserAsync failed: {response.StatusCode}");
-                var errorContent = await response.Content.ReadAsStringAsync();
-                Console.WriteLine($"[API] Error content: {errorContent}");
+                LoggingService.Warn("API", $"GetUserAsync failed for {userId} — status: {response.StatusCode}");
                 return null;
             }
 
             var content = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[API] Response length: {content.Length} chars");
             var data = JsonConvert.DeserializeObject<JObject>(content);
 
             if (data == null)
             {
-                Console.WriteLine("[API] Failed to parse user data");
+                LoggingService.Warn("API", $"Failed to parse user response for {userId} — JSON was null or invalid");
                 return null;
             }
 
-            Console.WriteLine($"[API] Parsed user: {data["displayName"]}");
+            LoggingService.Debug("API", $"Parsed user profile: {data["displayName"]} ({userId})");
 
-            var badges = data["badges"]?.ToObject<List<JObject>>() ?? new List<JObject>();
+            var badges = data["badges"]?.ToObject<List<JObject>>() ?? [];
             var badgeNames = badges.Select(b => b["badgeId"]?.ToString() ?? "").ToList();
-            var tags = data["tags"]?.ToObject<List<string>>() ?? new List<string>();
-            
+            var tags = data["tags"]?.ToObject<List<string>>() ?? [];
+
             // Check for 18+ age verification
             // VRChat uses: ageVerificationStatus = "18+" and ageVerified = true
             var ageVerificationStatus = data["ageVerificationStatus"]?.ToString();
             var ageVerified = data["ageVerified"]?.Value<bool>() ?? false;
-            
-            bool isAgeVerified18Plus = 
+
+            bool isAgeVerified18Plus =
                 (ageVerificationStatus == "18+" && ageVerified) ||
                 badgeNames.Any(b => b.Contains("age_verification", StringComparison.OrdinalIgnoreCase)) ||
                 tags.Any(t => t.Contains("age_verified", StringComparison.OrdinalIgnoreCase));
-            
-            Console.WriteLine($"[USER] {data["displayName"]} - ageVerificationStatus: {ageVerificationStatus}, ageVerified: {ageVerified}, IsAgeVerified18+: {isAgeVerified18Plus}");
+
+            LoggingService.Debug("API", $"Age verification for {data["displayName"]}: status={ageVerificationStatus} verified={ageVerified} 18+={isAgeVerified18Plus}");
 
             // Get profile picture - prefer userIcon, fallback to avatar thumbnail
             var profilePicUrl = data["userIcon"]?.ToString();
@@ -876,7 +1054,12 @@ public class VRChatApiService : IVRChatApiService
             {
                 profilePicUrl = data["currentAvatarThumbnailImageUrl"]?.ToString();
             }
-            Console.WriteLine($"[USER] Profile pic URL: {profilePicUrl}");
+
+            // Parse last_login date
+            DateTime? lastLogin = null;
+            var lastLoginStr = data["last_login"]?.ToString();
+            if (!string.IsNullOrEmpty(lastLoginStr) && DateTime.TryParse(lastLoginStr, null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsedLogin))
+                lastLogin = parsedLogin.ToUniversalTime();
 
             return new UserDetails
             {
@@ -886,13 +1069,13 @@ public class VRChatApiService : IVRChatApiService
                 ProfilePicUrl = profilePicUrl,
                 Badges = badgeNames,
                 Tags = tags,
-                IsAgeVerified = isAgeVerified18Plus
+                IsAgeVerified = isAgeVerified18Plus,
+                LastLogin = lastLogin
             };
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[API] GetUserAsync exception: {ex.Message}");
-            Console.WriteLine($"[API] Stack: {ex.StackTrace}");
+            LoggingService.Error("API", ex, $"GetUserAsync exception for user {userId}");
             return null;
         }
     }
@@ -903,18 +1086,18 @@ public class VRChatApiService : IVRChatApiService
         try
         {
             await RateLimitAsync();
-            
+
             var encodedQuery = Uri.EscapeDataString(query);
             var response = await _httpClient.GetAsync($"users?apiKey={ApiKey}&search={encodedQuery}&n=25");
-            
+
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[SEARCH] Error: {response.StatusCode}");
+                LoggingService.Warn("API", $"User search returned {response.StatusCode} for query '{query}'");
                 return results;
             }
 
             var content = await response.Content.ReadAsStringAsync();
-            var users = JsonConvert.DeserializeObject<List<JObject>>(content) ?? new List<JObject>();
+            var users = JsonConvert.DeserializeObject<List<JObject>>(content) ?? [];
 
             foreach (var user in users)
             {
@@ -924,7 +1107,7 @@ public class VRChatApiService : IVRChatApiService
                 {
                     profilePic = user["currentAvatarThumbnailImageUrl"]?.ToString();
                 }
-                
+
                 results.Add(new UserSearchResult
                 {
                     UserId = user["id"]?.ToString() ?? "",
@@ -933,12 +1116,12 @@ public class VRChatApiService : IVRChatApiService
                     StatusDescription = user["statusDescription"]?.ToString()
                 });
             }
-            
-            Console.WriteLine($"[SEARCH] Found {results.Count} users for query: {query}");
+
+            LoggingService.Debug("API", $"User search returned {results.Count} result(s) for query '{query}'");
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[SEARCH] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"SearchUsersAsync exception for query '{query}'");
         }
         return results;
     }
@@ -966,18 +1149,24 @@ public class VRChatApiService : IVRChatApiService
                 UserId = data["userId"]?.ToString() ?? userId,
                 DisplayName = data["user"]?["displayName"]?.ToString() ?? "Unknown",
                 JoinedAt = data["joinedAt"]?.ToString(),
-                RoleIds = data["roleIds"]?.ToObject<List<string>>() ?? new List<string>(),
+                RoleIds = data["roleIds"]?.ToObject<List<string>>() ?? [],
                 IsRepresenting = data["isRepresenting"]?.Value<bool>() ?? false
             };
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP_MEMBER] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"GetGroupMemberAsync exception for user {userId} in group {groupId}");
             return null;
         }
     }
 
-    public async Task<bool> SendGroupInviteAsync(string groupId, string userId)
+    public async Task<bool> SendGroupInviteAsync(
+        string groupId,
+        string userId,
+        CancellationToken cancellationToken = default,
+        Func<bool>? shouldAbortRateLimitBackoff = null,
+        Func<bool>? isInviteQueuePaused = null,
+        Action<bool>? onRateLimitWaitingChanged = null)
     {
         try
         {
@@ -988,20 +1177,49 @@ public class VRChatApiService : IVRChatApiService
                 await RateLimitAsync();
                 var response = await SendJsonAsync(HttpMethod.Post, $"groups/{groupId}/invites", payload);
                 var content = await response.Content.ReadAsStringAsync();
-                Console.WriteLine($"[GROUP-INVITE] Status: {response.StatusCode}");
+                LoggingService.Debug("API", $"SendGroupInvite attempt {attempt}/3 for user {userId} — status: {response.StatusCode}");
 
                 if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
                 {
-                    var retryAfter = response.Headers.RetryAfter?.Delta?.TotalSeconds;
-                    var delaySeconds = retryAfter.HasValue ? Math.Max(1, (int)retryAfter.Value) : 30;
-                    Console.WriteLine($"[GROUP-INVITE] Rate limited. Waiting {delaySeconds}s before retry (attempt {attempt}/3)...");
-                    await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+                    const int delaySeconds = 60;
+                    LoggingService.Warn("API", $"Rate limited (HTTP 429) while inviting user {userId} — waiting {delaySeconds}s before retry (attempt {attempt}/3)");
+                    onRateLimitWaitingChanged?.Invoke(true);
+                    try
+                    {
+                        var deadline = DateTime.UtcNow.AddSeconds(delaySeconds);
+                        while (DateTime.UtcNow < deadline)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (shouldAbortRateLimitBackoff?.Invoke() == true)
+                            {
+                                LoggingService.Debug("API", "Rate limit backoff for invite was aborted early — continuing to next invite");
+                                break;
+                            }
+
+                            while (isInviteQueuePaused?.Invoke() == true && !cancellationToken.IsCancellationRequested)
+                                await Task.Delay(100, cancellationToken);
+
+                            if (shouldAbortRateLimitBackoff?.Invoke() == true)
+                                break;
+
+                            await Task.Delay(200, cancellationToken);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    finally
+                    {
+                        onRateLimitWaitingChanged?.Invoke(false);
+                    }
+
                     continue;
                 }
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    Console.WriteLine($"[GROUP-INVITE] Error: {content}");
+                    LoggingService.Warn("API", $"Group invite failed for user {userId} — status: {response.StatusCode}");
                     return false;
                 }
 
@@ -1010,11 +1228,199 @@ public class VRChatApiService : IVRChatApiService
 
             return false;
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP-INVITE] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"SendGroupInviteAsync exception for user {userId}");
             return false;
         }
+    }
+
+    public async Task<(bool Success, string? ErrorReason)> SendGroupInviteWithReasonAsync(
+        string groupId,
+        string userId,
+        CancellationToken cancellationToken = default,
+        Func<bool>? shouldAbortRateLimitBackoff = null,
+        Func<bool>? isInviteQueuePaused = null,
+        Action<bool>? onRateLimitWaitingChanged = null)
+    {
+        try
+        {
+            var payload = new { userId };
+
+            await RateLimitAsync();
+            var response = await SendJsonAsync(HttpMethod.Post, $"groups/{groupId}/invites", payload);
+            var content = await response.Content.ReadAsStringAsync();
+            LoggingService.Debug("API", $"SendGroupInviteWithReason for user {userId} — status: {response.StatusCode}");
+
+            // HTTP 429 — return immediately so the queue service's rate limiter handles escalation
+            if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                return (false, "429");
+
+            if (!response.IsSuccessStatusCode)
+            {
+                string reason;
+                try
+                {
+                    var errDoc = System.Text.Json.JsonDocument.Parse(content);
+                    if (errDoc.RootElement.TryGetProperty("error", out var errObj))
+                    {
+                        var msg = errObj.TryGetProperty("message", out var m) ? m.GetString() : null;
+                        var code = errObj.TryGetProperty("status_code", out var sc) ? sc.GetInt32().ToString() : ((int)response.StatusCode).ToString();
+                        reason = $"HTTP {code}: {msg ?? content}";
+                    }
+                    else
+                    {
+                        reason = $"HTTP {(int)response.StatusCode}: {content}";
+                    }
+                }
+                catch
+                {
+                    reason = $"HTTP {(int)response.StatusCode}: {content}";
+                }
+                LoggingService.Warn("API", $"Group invite with reason failed for user {userId}: {reason}");
+                return (false, reason);
+            }
+
+            return (true, null);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            LoggingService.Error("API", ex, $"SendGroupInviteWithReasonAsync exception for user {userId}");
+            return (false, $"Exception: {ex.Message}");
+        }
+    }
+
+    public async Task<List<GroupInviteSent>> GetGroupInvitesSentAsync(string groupId, Action<int, int>? progressCallback = null, List<HttpClient>? burstClients = null)
+    {
+        var results = new List<GroupInviteSent>();
+        try
+        {
+            if (string.IsNullOrWhiteSpace(groupId)) return results;
+
+            const int limit = 100;
+            int currentOffset = 0;
+            bool hasMore = true;
+            int lastPausedAt = 0;
+            const int fetchPauseEvery = 4000;
+            const int fetchPauseSeconds = 60;
+            
+            var clients = (burstClients != null && burstClients.Count > 0) ? burstClients : new List<HttpClient> { _httpClient };
+
+            while (hasMore)
+            {
+                var tasks = new List<Task>();
+                var batchResults = new List<GroupInviteSent>[clients.Count];
+                var gotFewerThanLimit = false;
+
+                for (int i = 0; i < clients.Count; i++)
+                {
+                    if (!hasMore) break;
+                    
+                    int offset = currentOffset;
+                    currentOffset += limit;
+                    var client = clients[i];
+                    int index = i;
+
+                    tasks.Add(Task.Run(async () =>
+                    {
+                        int transientFailures = 0;
+                        while (true)
+                        {
+                            await WaitForBurstPacingAsync(client, index);
+
+                            var url = $"groups/{groupId}/invites?apiKey={ApiKey}&n={limit}&offset={offset}";
+                            var response = await client.GetAsync(url);
+
+                            if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                            {
+                                var retryAfter = response.Headers.RetryAfter?.Delta?.TotalSeconds;
+                                var delaySeconds = retryAfter.HasValue ? Math.Max(60, (int)retryAfter.Value) : 60;
+                                LoggingService.Warn("API", $"[GetGroupInvitesSent] Rate limited (HTTP 429) for group {groupId}. Waiting {delaySeconds}s.");
+                                if (DateTime.Now > _burstRateLimitResetTime)
+                                {
+                                    _burstRateLimitResetTime = DateTime.Now.AddSeconds(delaySeconds);
+                                }
+                                await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+                                continue;
+                            }
+
+                            if ((int)response.StatusCode >= 500)
+                            {
+                                transientFailures++;
+                                if (transientFailures >= 3) break;
+                                await Task.Delay(TimeSpan.FromSeconds(5));
+                                continue;
+                            }
+
+                            if (!response.IsSuccessStatusCode)
+                            {
+                                break;
+                            }
+
+                            var content = await response.Content.ReadAsStringAsync();
+                            var data = JsonConvert.DeserializeObject<List<JObject>>(content) ?? [];
+                            
+                            if (data.Count == 0)
+                            {
+                                gotFewerThanLimit = true;
+                                break;
+                            }
+
+                            var localInvites = new List<GroupInviteSent>();
+                            foreach (var item in data)
+                            {
+                                var userId = item?["userId"]?.ToString();
+                                if (string.IsNullOrWhiteSpace(userId)) continue;
+
+                                localInvites.Add(new GroupInviteSent
+                                {
+                                    UserId = userId,
+                                    DisplayName = item?["user"]?["displayName"]?.ToString() ?? string.Empty
+                                });
+                            }
+
+                            batchResults[index] = localInvites;
+
+                            if (data.Count < limit)
+                                gotFewerThanLimit = true;
+                                
+                            break;
+                        }
+                    }));
+                }
+
+                await Task.WhenAll(tasks);
+
+                foreach (var result in batchResults)
+                {
+                    if (result != null)
+                        results.AddRange(result);
+                }
+
+                progressCallback?.Invoke(results.Count, results.Count);
+
+                // Proactive cooldown: pause every 4000 records to avoid hitting VRChat rate limits
+                if (!gotFewerThanLimit && results.Count - lastPausedAt >= fetchPauseEvery)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(fetchPauseSeconds));
+                    lastPausedAt = results.Count;
+                }
+
+                if (gotFewerThanLimit)
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            LoggingService.Error("Invites", ex, "GetGroupInvitesSentAsync failed");
+        }
+
+        return results;
     }
 
     public async Task<GroupPostResult?> CreateGroupPostAsync(string groupId, string title, string text, IEnumerable<string>? roleIds = null, string visibility = "public", bool sendNotification = true, string? imageId = null)
@@ -1039,10 +1445,10 @@ public class VRChatApiService : IVRChatApiService
 
             var response = await SendJsonAsync(HttpMethod.Post, $"groups/{groupId}/posts", payload);
             var content = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[GROUP-POST] Status: {response.StatusCode}");
+            LoggingService.Debug("API", $"CreateGroupPost response: {response.StatusCode}");
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[GROUP-POST] Error: {content}");
+                LoggingService.Warn("API", $"Group post creation failed — status: {response.StatusCode}");
                 return null;
             }
 
@@ -1060,13 +1466,13 @@ public class VRChatApiService : IVRChatApiService
             }
             catch (Exception parseEx)
             {
-                Console.WriteLine($"[GROUP-POST] Parse error: {parseEx.Message}");
+                LoggingService.Error("API", parseEx, "Failed to parse group post creation response");
                 return new GroupPostResult();
             }
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP-POST] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, "CreateGroupPostAsync exception");
             return null;
         }
     }
@@ -1097,15 +1503,15 @@ public class VRChatApiService : IVRChatApiService
                         RoleId = roleData["id"]?.ToString() ?? "",
                         Name = roleData["name"]?.ToString() ?? "Unknown",
                         Description = roleData["description"]?.ToString(),
-                        Permissions = roleData["permissions"]?.ToObject<List<string>>() ?? new List<string>()
+                        Permissions = roleData["permissions"]?.ToObject<List<string>>() ?? []
                     });
                 }
             }
-            Console.WriteLine($"[ROLES] Loaded {roles.Count} roles");
+            LoggingService.Debug("API", $"Loaded {roles.Count} role(s) for group {groupId}");
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[ROLES] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"GetGroupRolesAsync exception for group {groupId}");
         }
         return roles;
     }
@@ -1117,13 +1523,13 @@ public class VRChatApiService : IVRChatApiService
             await RateLimitAsync();
             var request = new HttpRequestMessage(HttpMethod.Put, $"groups/{groupId}/members/{userId}/roles/{roleId}?apiKey={ApiKey}");
             var response = await _httpClient.SendAsync(request);
-            
-            Console.WriteLine($"[ASSIGN_ROLE] User: {userId}, Role: {roleId}, Status: {response.StatusCode}");
+
+            LoggingService.Debug("API", $"AssignGroupRole — user: {userId}, role: {roleId}, status: {response.StatusCode}");
             return response.IsSuccessStatusCode;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[ASSIGN_ROLE] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"AssignGroupRoleAsync exception for user {userId}, role {roleId}");
             return false;
         }
     }
@@ -1137,16 +1543,57 @@ public class VRChatApiService : IVRChatApiService
             var url = $"groups/{groupId}/members/{userId}/roles/{roleId}?apiKey={ApiKey}";
             var request = new HttpRequestMessage(HttpMethod.Delete, url);
             var response = await _httpClient.SendAsync(request);
-            
+
             var responseBody = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[REMOVE_ROLE] URL: {url}");
-            Console.WriteLine($"[REMOVE_ROLE] User: {userId}, Role: {roleId}, Status: {response.StatusCode}");
-            Console.WriteLine($"[REMOVE_ROLE] Response: {responseBody}");
+            LoggingService.Debug("API", $"RemoveGroupRole — user: {userId}, role: {roleId}, status: {response.StatusCode}");
             return response.IsSuccessStatusCode;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[REMOVE_ROLE] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"RemoveGroupRoleAsync exception for user {userId}, role {roleId}");
+            return false;
+        }
+    }
+
+    public async Task<GroupRole?> CreateGroupRoleAsync(string groupId, string name, string? description = null)
+    {
+        try
+        {
+            await RateLimitAsync();
+            var payload = JsonConvert.SerializeObject(new { name, description = description ?? "", permissions = new string[] { } });
+            var content = new StringContent(payload, Encoding.UTF8, "application/json");
+            var resp = await _httpClient.PostAsync($"groups/{groupId}/roles?apiKey={ApiKey}", content);
+            var raw = await resp.Content.ReadAsStringAsync();
+            LoggingService.Debug("API", $"CreateGroupRole '{name}' for {groupId}: {resp.StatusCode}");
+            if (!resp.IsSuccessStatusCode) return null;
+            var data = JsonConvert.DeserializeObject<JObject>(raw);
+            return data == null ? null : new GroupRole
+            {
+                RoleId = data["id"]?.ToString() ?? "",
+                Name = data["name"]?.ToString() ?? name,
+                Description = data["description"]?.ToString()
+            };
+        }
+        catch (Exception ex)
+        {
+            LoggingService.Error("API", ex, $"CreateGroupRole failed for group {groupId}");
+            return null;
+        }
+    }
+
+    public async Task<bool> JoinGroupAsync(string groupId)
+    {
+        try
+        {
+            await RateLimitAsync();
+            var content = new StringContent("{}", Encoding.UTF8, "application/json");
+            var resp = await _httpClient.PostAsync($"groups/{groupId}/join?apiKey={ApiKey}", content);
+            LoggingService.Debug("API", $"JoinGroup {groupId}: {resp.StatusCode}");
+            return resp.IsSuccessStatusCode || resp.StatusCode == System.Net.HttpStatusCode.Accepted;
+        }
+        catch (Exception ex)
+        {
+            LoggingService.Error("API", ex, $"JoinGroupAsync failed for {groupId}");
             return false;
         }
     }
@@ -1156,12 +1603,12 @@ public class VRChatApiService : IVRChatApiService
         try
         {
             var member = await GetGroupMemberAsync(groupId, userId);
-            return member?.RoleIds ?? new List<string>();
+            return member?.RoleIds ?? [];
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GET_MEMBER_ROLES] Exception: {ex.Message}");
-            return new List<string>();
+            LoggingService.Error("API", ex, $"GetGroupMemberRolesAsync exception for user {userId} in group {groupId}");
+            return [];
         }
     }
 
@@ -1178,40 +1625,14 @@ public class VRChatApiService : IVRChatApiService
             await RateLimitAsync();
             var request = new HttpRequestMessage(HttpMethod.Delete, $"groups/{groupId}/members/{userId}?apiKey={ApiKey}");
             var response = await _httpClient.SendAsync(request);
-            
-            Console.WriteLine($"[KICK] User: {userId}, Reason: {reason ?? "N/A"}, Status: {response.StatusCode}");
-            
-            // Log to moderation database if reason provided
-            if (response.IsSuccessStatusCode && !string.IsNullOrEmpty(reason))
-            {
-                try
-                {
-                    var moderationService = App.Services.GetService(typeof(IModerationService)) as IModerationService;
-                    if (moderationService != null)
-                    {
-                        var moderationRequest = new Models.ModerationActionRequest
-                        {
-                            ActionType = "kick",
-                            TargetUserId = userId,
-                            TargetDisplayName = userId, // Will be updated by caller
-                            Reason = reason,
-                            Description = description,
-                            DurationDays = -1
-                        };
-                        await moderationService.LogModerationActionAsync(groupId, moderationRequest, CurrentUserId ?? "unknown", CurrentUserDisplayName ?? "Unknown");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[KICK] Failed to log moderation action: {ex.Message}");
-                }
-            }
-            
+
+            LoggingService.Debug("API", $"KickGroupMember — user: {userId}, status: {response.StatusCode}");
+
             return response.IsSuccessStatusCode;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[KICK] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"KickGroupMemberAsync exception for user {userId}");
             return false;
         }
     }
@@ -1227,73 +1648,22 @@ public class VRChatApiService : IVRChatApiService
                 Content = new StringContent(payload, Encoding.UTF8, "application/json")
             };
             var response = await _httpClient.SendAsync(request);
-            
-            Console.WriteLine($"[BAN] User: {userId}, Reason: {reason ?? "N/A"}, Status: {response.StatusCode}");
-            
-            // Log to moderation database if reason provided
-            if (response.IsSuccessStatusCode && !string.IsNullOrEmpty(reason))
-            {
-                try
-                {
-                    var moderationService = App.Services.GetService(typeof(IModerationService)) as IModerationService;
-                    if (moderationService != null)
-                    {
-                        var moderationRequest = new Models.ModerationActionRequest
-                        {
-                            ActionType = "ban",
-                            TargetUserId = userId,
-                            TargetDisplayName = userId, // Will be updated by caller
-                            Reason = reason,
-                            Description = description,
-                            DurationDays = 0, // Permanent by default
-                            AllowsAppeal = true
-                        };
-                        await moderationService.LogModerationActionAsync(groupId, moderationRequest, CurrentUserId ?? "unknown", CurrentUserDisplayName ?? "Unknown");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[BAN] Failed to log moderation action: {ex.Message}");
-                }
-            }
-            
+
+            LoggingService.Debug("API", $"BanGroupMember — user: {userId}, status: {response.StatusCode}");
+
             return response.IsSuccessStatusCode;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[BAN] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"BanGroupMemberAsync exception for user {userId}");
             return false;
         }
     }
 
-    public async Task<bool> WarnUserAsync(string groupId, string userId, string reason, string? description = null)
+    public Task<bool> WarnUserAsync(string groupId, string userId, string reason, string? description = null)
     {
-        try
-        {
-            // Warnings are not a VRChat API action, only local logging
-            var moderationService = App.Services.GetService(typeof(IModerationService)) as IModerationService;
-            if (moderationService != null)
-            {
-                var moderationRequest = new Models.ModerationActionRequest
-                {
-                    ActionType = "warning",
-                    TargetUserId = userId,
-                    TargetDisplayName = userId, // Will be updated by caller
-                    Reason = reason,
-                    Description = description,
-                    DurationDays = -1
-                };
-                await moderationService.LogModerationActionAsync(groupId, moderationRequest, CurrentUserId ?? "unknown", CurrentUserDisplayName ?? "Unknown");
-                LoggingService.Info("API", $"Warning issued to {userId}: {reason}");
-                return true;
-            }
-            return false;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[WARN] Exception: {ex.Message}");
-            return false;
-        }
+        LoggingService.Info("API", $"WarnUser called for {userId} — reason: {reason} (stub only, no API call made)");
+        return Task.FromResult(true);
     }
 
     public async Task<bool> UnbanGroupMemberAsync(string groupId, string userId)
@@ -1303,13 +1673,13 @@ public class VRChatApiService : IVRChatApiService
             await RateLimitAsync();
             var request = new HttpRequestMessage(HttpMethod.Delete, $"groups/{groupId}/bans/{userId}?apiKey={ApiKey}");
             var response = await _httpClient.SendAsync(request);
-            
-            Console.WriteLine($"[UNBAN] User: {userId}, Status: {response.StatusCode}");
+
+            LoggingService.Debug("API", $"UnbanGroupMember — user: {userId}, status: {response.StatusCode}");
             return response.IsSuccessStatusCode;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[UNBAN] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"UnbanGroupMemberAsync exception for user {userId}");
             return false;
         }
     }
@@ -1318,56 +1688,35 @@ public class VRChatApiService : IVRChatApiService
     {
         try
         {
-            Console.WriteLine($"[AUDIT-API] ========== FETCHING AUDIT LOGS ==========");
-            Console.WriteLine($"[AUDIT-API] Group: {groupId}");
-            Console.WriteLine($"[AUDIT-API] Count: {count}, Offset: {offset}");
-            
+            LoggingService.Debug("AUDIT-API", $"Fetching audit logs for group {groupId} — count: {count}, offset: {offset}");
+
             await RateLimitAsync();
             var url = $"groups/{groupId}/auditLogs?apiKey={ApiKey}&n={count}&offset={offset}";
-            Console.WriteLine($"[AUDIT-API] Request URL: {url}");
-            
+
             var response = await _httpClient.GetAsync(url);
-            Console.WriteLine($"[AUDIT-API] Response Status: {response.StatusCode}");
-            
+            LoggingService.Debug("AUDIT-API", $"Audit log fetch status: {response.StatusCode}");
+
             if (!response.IsSuccessStatusCode)
             {
                 var errorContent = await response.Content.ReadAsStringAsync();
-                Console.WriteLine($"[AUDIT-API] Error response: {errorContent}");
+                LoggingService.Warn("AUDIT-API", $"Audit log fetch failed for group {groupId} — status: {response.StatusCode}");
                 return null;
             }
-            
+
             var content = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[AUDIT-API] Response length: {content.Length} chars");
-            
             var json = System.Text.Json.JsonSerializer.Deserialize<JsonElement>(content);
-            
-            // Log summary of results
+
             if (json.TryGetProperty("results", out var results))
             {
                 var resultArray = results.EnumerateArray().ToList();
-                Console.WriteLine($"[AUDIT-API] Results count: {resultArray.Count}");
-                
-                // Show first few entries as samples
-                foreach (var entry in resultArray.Take(3))
-                {
-                    var eventType = entry.TryGetProperty("eventType", out var et) ? et.GetString() : "unknown";
-                    var actorName = entry.TryGetProperty("actorDisplayName", out var an) ? an.GetString() : "unknown";
-                    var targetName = entry.TryGetProperty("targetDisplayName", out var tn) ? tn.GetString() : "";
-                    Console.WriteLine($"[AUDIT-API]   - {eventType}: {actorName} → {targetName}");
-                }
-                if (resultArray.Count > 3)
-                {
-                    Console.WriteLine($"[AUDIT-API]   ... and {resultArray.Count - 3} more entries");
-                }
+                LoggingService.Debug("AUDIT-API", $"Audit log fetch returned {resultArray.Count} result(s) for group {groupId}");
             }
-            Console.WriteLine($"[AUDIT-API] ========================================");
-            
+
             return json;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[AUDIT-API] EXCEPTION: {ex.Message}");
-            Console.WriteLine($"[AUDIT-API] Stack: {ex.StackTrace}");
+            LoggingService.Error("AUDIT-API", ex, $"Exception while fetching audit logs for group {groupId}");
             return null;
         }
     }
@@ -1378,7 +1727,7 @@ public class VRChatApiService : IVRChatApiService
         {
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             {
-                Console.WriteLine($"[EVENT-API] Image file missing: {filePath}");
+                LoggingService.Warn("API", $"Image upload failed — file not found: {filePath}");
                 return null;
             }
 
@@ -1398,10 +1747,10 @@ public class VRChatApiService : IVRChatApiService
 
                     var response = await _httpClient.PostAsync($"{endpoint}?apiKey={ApiKey}", content);
                     var respText = await response.Content.ReadAsStringAsync();
-                    Console.WriteLine($"[EVENT-API] Upload {endpoint} status: {response.StatusCode}");
+                    LoggingService.Debug("API", $"Image upload via '{endpoint}' — status: {response.StatusCode}");
                     if (!response.IsSuccessStatusCode)
                     {
-                        Console.WriteLine($"[EVENT-API] Upload {endpoint} error: {respText}");
+                        LoggingService.Warn("API", $"Image upload via '{endpoint}' failed — status: {response.StatusCode}");
                         continue;
                     }
 
@@ -1409,19 +1758,19 @@ public class VRChatApiService : IVRChatApiService
                     var imageId = obj?["id"]?.ToString() ?? obj?["imageId"]?.ToString() ?? obj?["file"]?["id"]?.ToString();
                     if (!string.IsNullOrWhiteSpace(imageId))
                     {
-                        Console.WriteLine($"[EVENT-API] Uploaded imageId: {imageId}");
+                        LoggingService.Debug("API", $"Image uploaded successfully — imageId: {imageId}");
                         return imageId;
                     }
                 }
                 catch (Exception inner)
                 {
-                    Console.WriteLine($"[EVENT-API] Upload endpoint {endpoint} exception: {inner.Message}");
+                    LoggingService.Warn("API", $"Image upload via '{endpoint}' threw an exception: {inner.Message}");
                 }
             }
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[EVENT-API] Upload failed: {ex.Message}");
+            LoggingService.Error("API", ex, "UploadImageAsync exception");
         }
 
         return null;
@@ -1434,17 +1783,17 @@ public class VRChatApiService : IVRChatApiService
             var url = $"calendar/{groupId}/event?apiKey={ApiKey}";
             var response = await SendJsonAsync(HttpMethod.Post, url, request);
             var content = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[EVENT-API] Create status: {response.StatusCode}");
+            LoggingService.Debug("API", $"CreateGroupEvent response: {response.StatusCode}");
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[EVENT-API] Error: {content}");
+                LoggingService.Warn("API", $"Group event creation failed — status: {response.StatusCode}");
                 throw new InvalidOperationException($"VRChat create failed ({response.StatusCode}): {content}");
             }
             return System.Text.Json.JsonSerializer.Deserialize<GroupCalendarEvent>(content, _jsonOptions);
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[EVENT-API] Create exception: {ex.Message}");
+            LoggingService.Error("API", ex, "CreateGroupEventAsync exception");
             return null;
         }
     }
@@ -1456,37 +1805,36 @@ public class VRChatApiService : IVRChatApiService
             var url = $"calendar/{groupId}/event/{eventId}?apiKey={ApiKey}";
             var response = await SendJsonAsync(HttpMethod.Delete, url, null);
             var content = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[EVENT-API] Delete status: {response.StatusCode}");
+            LoggingService.Debug("API", $"DeleteGroupEvent response: {response.StatusCode}");
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
-                Console.WriteLine("[EVENT-API] Delete: event already missing on VRChat.");
-                // Try alternate endpoint by event id alone (some APIs allow this form)
+                LoggingService.Debug("API", "Event already missing on VRChat — trying alternate delete endpoint");
                 var altUrl = $"calendar/event/{eventId}?apiKey={ApiKey}";
                 var altResp = await SendJsonAsync(HttpMethod.Delete, altUrl, null);
                 var altContent = await altResp.Content.ReadAsStringAsync();
-                Console.WriteLine($"[EVENT-API] Alt delete status: {altResp.StatusCode}");
+                LoggingService.Debug("API", $"Alternate event delete status: {altResp.StatusCode}");
                 if (altResp.StatusCode == HttpStatusCode.NotFound)
                 {
-                    Console.WriteLine("[EVENT-API] Alt delete also reports missing; treating as deleted.");
+                    LoggingService.Debug("API", "Alternate endpoint also reports missing — treating event as already deleted");
                     return true;
                 }
                 if (!altResp.IsSuccessStatusCode)
                 {
-                    Console.WriteLine($"[EVENT-API] Alt delete error: {altContent}");
+                    LoggingService.Warn("API", $"Alternate event delete failed — status: {altResp.StatusCode}");
                     return false;
                 }
                 return true;
             }
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[EVENT-API] Delete error: {content}");
+                LoggingService.Warn("API", $"Group event delete failed — status: {response.StatusCode}");
                 return false;
             }
             return true;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[EVENT-API] Delete exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"DeleteGroupEventAsync exception for event {eventId}");
             return false;
         }
     }
@@ -1507,8 +1855,7 @@ public class VRChatApiService : IVRChatApiService
             }
 
             var json = JObject.Parse(content);
-            var postsArray = json["posts"] as JArray;
-            if (postsArray == null)
+            if (json["posts"] is not JArray postsArray)
             {
                 return posts;
             }
@@ -1530,7 +1877,7 @@ public class VRChatApiService : IVRChatApiService
 
                 if (p["roleId"] is JArray rolesArr)
                 {
-                    post.RoleIds = rolesArr.Select(r => r.ToString()).ToList();
+                    post.RoleIds = [.. rolesArr.Select(r => r.ToString())];
                 }
 
                 if (DateTime.TryParse(p["createdAt"]?.ToString(), out var created))
@@ -1547,7 +1894,7 @@ public class VRChatApiService : IVRChatApiService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP-POSTS] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"GetGroupPostsAsync exception for group {groupId}");
         }
         return posts;
     }
@@ -1566,7 +1913,7 @@ public class VRChatApiService : IVRChatApiService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP-POST-DELETE] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"DeleteGroupPostAsync exception for post {postId}");
             return false;
         }
     }
@@ -1585,10 +1932,10 @@ public class VRChatApiService : IVRChatApiService
 
             var response = await SendJsonAsync(HttpMethod.Put, $"groups/{groupId}/posts/{postId}", payload);
             var content = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[GROUP-POST-UPDATE] Status: {response.StatusCode}");
+            LoggingService.Debug("API", $"UpdateGroupPost response: {response.StatusCode}");
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[GROUP-POST-UPDATE] Error: {content}");
+                LoggingService.Warn("API", $"Group post update failed — status: {response.StatusCode}");
                 return null;
             }
 
@@ -1610,7 +1957,7 @@ public class VRChatApiService : IVRChatApiService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP-POST-UPDATE] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"UpdateGroupPostAsync exception for post {postId}");
             return null;
         }
     }
@@ -1641,7 +1988,7 @@ public class VRChatApiService : IVRChatApiService
                     using var doc = System.Text.Json.JsonDocument.Parse(content);
                     if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array)
                     {
-                        var parsedList = System.Text.Json.JsonSerializer.Deserialize<List<GroupCalendarEvent>>(content, _jsonOptions) ?? new List<GroupCalendarEvent>();
+                        var parsedList = System.Text.Json.JsonSerializer.Deserialize<List<GroupCalendarEvent>>(content, _jsonOptions) ?? [];
                         results.AddRange(parsedList);
                         if (parsedList.Count < pageSize)
                         {
@@ -1656,7 +2003,7 @@ public class VRChatApiService : IVRChatApiService
                         var parsedWrapped = System.Text.Json.JsonSerializer.Deserialize<GroupEventListResponse>(content, _jsonOptions);
                         if (parsedWrapped != null)
                         {
-                            results.AddRange(parsedWrapped.Results ?? new List<GroupCalendarEvent>());
+                            results.AddRange(parsedWrapped.Results ?? []);
                             if (!parsedWrapped.HasNext || (parsedWrapped.Results?.Count ?? 0) < pageSize)
                             {
                                 break;
@@ -1668,17 +2015,16 @@ public class VRChatApiService : IVRChatApiService
                 }
                 catch (Exception parseEx)
                 {
-                    Console.WriteLine($"[EVENT-API] Parse error: {parseEx.Message}");
+                    LoggingService.Error("API", parseEx, "Failed to parse group events list response");
                 }
 
-                // Unknown shape
-                Console.WriteLine("[EVENT-API] Unexpected list response shape; stopping.");
+                LoggingService.Warn("API", "Group events response was an unexpected shape — stopping pagination");
                 break;
             }
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[EVENT-API] List exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"GetGroupEventsAsync exception for group {groupId}");
         }
 
         return results;
@@ -1691,17 +2037,17 @@ public class VRChatApiService : IVRChatApiService
             await RateLimitAsync();
             var response = await _httpClient.GetAsync($"worlds/{worldId}?apiKey={ApiKey}");
             var content = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[WORLD-API] GetWorld status: {response.StatusCode}");
+            LoggingService.Debug("API", $"GetWorld response: {response.StatusCode}");
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[WORLD-API] Error: {content}");
+                LoggingService.Warn("API", $"GetWorldAsync failed for {worldId} — status: {response.StatusCode}");
                 return null;
             }
             return JsonConvert.DeserializeObject<WorldInfo>(content);
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[WORLD-API] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"GetWorldAsync exception for world {worldId}");
             return null;
         }
     }
@@ -1715,10 +2061,10 @@ public class VRChatApiService : IVRChatApiService
             var url = $"worlds?apiKey={ApiKey}&n={n}&offset={offset}&sort={sort}&search={Uri.EscapeDataString(query ?? string.Empty)}&tag=system_approved";
             var response = await _httpClient.GetAsync(url);
             var content = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[WORLD-API] Search status: {response.StatusCode}");
+            LoggingService.Debug("API", $"SearchWorlds response: {response.StatusCode}");
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[WORLD-API] Error: {content}");
+                LoggingService.Warn("API", $"World search failed for query '{query}' — status: {response.StatusCode}");
                 return results;
             }
             var parsed = JsonConvert.DeserializeObject<List<WorldInfo>>(content);
@@ -1726,7 +2072,7 @@ public class VRChatApiService : IVRChatApiService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[WORLD-API] Search exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"SearchWorldsAsync exception for query '{query}'");
         }
         return results;
     }
@@ -1746,17 +2092,17 @@ public class VRChatApiService : IVRChatApiService
 
             var response = await _httpClient.PostAsync(url, null);
             var content = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[INVITE-API] SelfInvite status: {response.StatusCode}");
+            LoggingService.Debug("API", $"SelfInvite response: {response.StatusCode}");
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[INVITE-API] Error: {content}");
+                LoggingService.Warn("API", $"SelfInviteAsync failed — status: {response.StatusCode}");
                 return false;
             }
             return true;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[INVITE-API] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, "SelfInviteAsync exception");
             return false;
         }
     }
@@ -1812,10 +2158,10 @@ public class VRChatApiService : IVRChatApiService
 
             var response = await SendJsonAsync(HttpMethod.Post, "instances", payload);
             var content = await response.Content.ReadAsStringAsync();
-            Console.WriteLine($"[INSTANCE-API] Create status: {response.StatusCode}");
+            LoggingService.Debug("API", $"CreateInstance response: {response.StatusCode}");
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[INSTANCE-API] Error: {content}");
+                LoggingService.Warn("API", $"Instance creation failed — status: {response.StatusCode}");
                 return null;
             }
 
@@ -1834,93 +2180,104 @@ public class VRChatApiService : IVRChatApiService
             }
             catch (Exception parseEx)
             {
-                Console.WriteLine($"[INSTANCE-API] Parse error: {parseEx.Message}");
+                LoggingService.Error("API", parseEx, "Failed to parse instance creation response");
                 return new InstanceCreateResult();
             }
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[INSTANCE-API] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, "CreateInstanceAsync exception");
             return null;
         }
     }
 
-    public async Task<LoginResult> RestoreSessionAsync(string authCookie, string? twoFactorCookie)
+    public async Task<LoginResult> RestoreSessionAsync(string authCookie, string? twoFactorCookie,
+        string? username = null, string? password = null)
     {
         try
         {
-            Console.WriteLine("[API] Attempting to restore session from cached cookies");
-            
-            // Set cookies
+            LoggingService.Info("API", "Attempting to restore session from cached cookies");
+
+            // Load cookies into the container
             var baseUri = new Uri(BaseUrl);
             _cookieContainer.Add(baseUri, new Cookie("auth", authCookie, "/", ".vrchat.cloud"));
             if (!string.IsNullOrEmpty(twoFactorCookie))
             {
                 _cookieContainer.Add(baseUri, new Cookie("twoFactorAuth", twoFactorCookie, "/", ".vrchat.cloud"));
             }
-            
+
             _authToken = authCookie;
             _twoFactorToken = twoFactorCookie;
-            
-            // Try to get current user to validate session
+
+            // --- Step 1: Try restoring with the stored cookie ---
             await RateLimitAsync();
-            var response = await _httpClient.GetAsync($"auth/user?apiKey={ApiKey}");
+            var response = await _httpClient.GetAsync($"auth/user?apiKey={ApiKey}&mac={GetMacAddress()}");
             var content = await response.Content.ReadAsStringAsync();
-            
-            Console.WriteLine($"[API] Session restore status: {response.StatusCode}");
-            
-            if (!response.IsSuccessStatusCode)
+
+            LoggingService.Debug("API", $"Session restore response: {response.StatusCode}");
+
+            if (response.IsSuccessStatusCode)
             {
-                Console.WriteLine("[API] Session restore failed - session expired");
-                Logout();
-                return new LoginResult
+                var data = JsonConvert.DeserializeObject<JObject>(content);
+
+                // Check if 2FA is still required (session partially valid but IP changed)
+                if (data?["requiresTwoFactorAuth"] != null)
                 {
-                    Success = false,
-                    Message = "Session expired"
-                };
-            }
-            
-            var data = JsonConvert.DeserializeObject<JObject>(content);
-            
-            // Check if 2FA is still required (session partially valid)
-            if (data?["requiresTwoFactorAuth"] != null)
-            {
-                Console.WriteLine("[API] Session requires re-authentication");
-                Logout();
-                return new LoginResult
+                    LoggingService.Debug("API", "Auth cookie valid but 2FA re-challenge detected — will attempt silent re-login with kept 2FA token");
+                    // Fall through to Step 2 below
+                }
+                else
                 {
-                    Success = false,
-                    Requires2FA = true,
-                    Message = "Session requires re-authentication"
-                };
+                    // Fully valid session
+                    CurrentUserId = data?["id"]?.ToString();
+                    CurrentUserDisplayName = data?["displayName"]?.ToString();
+                    CurrentUserProfilePicUrl = data?["userIcon"]?.ToString();
+                    if (string.IsNullOrEmpty(CurrentUserProfilePicUrl))
+                    {
+                        CurrentUserProfilePicUrl = data?["currentAvatarThumbnailImageUrl"]?.ToString()
+                            ?? data?["currentAvatarImageUrl"]?.ToString();
+                    }
+                    IsLoggedIn = true;
+                    LoggingService.Success("API", $"Session restored for: {CurrentUserDisplayName}");
+                    return new LoginResult
+                    {
+                        Success = true,
+                        UserId = CurrentUserId,
+                        DisplayName = CurrentUserDisplayName,
+                        Message = "Session restored"
+                    };
+                }
             }
-            
-            CurrentUserId = data?["id"]?.ToString();
-            CurrentUserDisplayName = data?["displayName"]?.ToString();
-            // Prefer userIcon over avatar thumbnail
-            CurrentUserProfilePicUrl = data?["userIcon"]?.ToString();
-            if (string.IsNullOrEmpty(CurrentUserProfilePicUrl))
+            else
             {
-                CurrentUserProfilePicUrl = data?["currentAvatarThumbnailImageUrl"]?.ToString()
-                    ?? data?["currentAvatarImageUrl"]?.ToString();
+                LoggingService.Warn("API", "Session restore failed — auth cookie has expired (possibly due to IP change)");
             }
-            IsLoggedIn = true;
-            
-            Console.WriteLine($"[API] Session restored for: {CurrentUserDisplayName}");
-            Console.WriteLine($"[API] Profile pic: {CurrentUserProfilePicUrl}");
-            
+
+            // --- Step 2: Cookie expired or 2FA re-prompt — silently re-login keeping the 2FA cookie ---
+            if (!string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password))
+            {
+                LoggingService.Info("API", $"Attempting silent re-login for {username} (keeping 2FA cookie)");
+                var reloginResult = await LoginAsync(username, password, keep2FACookie: true);
+                if (reloginResult.Success)
+                {
+                    LoggingService.Success("API", "Silent re-login succeeded — session fully restored");
+                    return reloginResult;
+                }
+                LoggingService.Warn("API", $"Silent re-login failed: {reloginResult.Message}");
+            }
+
+            LoggingService.Warn("API", "Session restore fully failed — user will need to log in again");
+            ClearAuthenticationState();
             return new LoginResult
             {
-                Success = true,
-                UserId = CurrentUserId,
-                DisplayName = CurrentUserDisplayName,
-                Message = "Session restored"
+                Success = false,
+                Message = "Session expired"
             };
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[API] Session restore exception: {ex.Message}");
-            Logout();
+            LoggingService.Error("API", ex, "RestoreSessionAsync threw an unexpected exception");
+            ClearAuthenticationState();
             return new LoginResult
             {
                 Success = false,
@@ -1959,16 +2316,38 @@ public class VRChatApiService : IVRChatApiService
         return _twoFactorToken;
     }
 
-    public void Logout()
+    public void ClearAuthenticationState()
     {
+        var preservedGroup = CurrentGroupId;
         IsLoggedIn = false;
         CurrentUserId = null;
         CurrentUserDisplayName = null;
         CurrentUserProfilePicUrl = null;
-        CurrentGroupId = null;
+        CurrentGroupId = preservedGroup;
         _authToken = null;
         _twoFactorToken = null;
         _cookieContainer.GetCookies(new Uri(BaseUrl)).Cast<Cookie>().ToList().ForEach(c => c.Expired = true);
+    }
+
+    public void PrepareForAccountSwitch() => ClearAuthenticationState();
+
+    public void Logout()
+    {
+        ClearAuthenticationState();
+        CurrentGroupId = null;
+    }
+
+    public async Task<bool> IsRateLimitedAsync()
+    {
+        try
+        {
+            var resp = await _httpClient.GetAsync($"auth/user?apiKey={ApiKey}");
+            return resp.StatusCode == System.Net.HttpStatusCode.TooManyRequests;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public async Task<List<FriendInfo>> GetFriendsAsync(bool onlineOnly = false, int n = 100, int offset = 0)
@@ -1977,21 +2356,21 @@ public class VRChatApiService : IVRChatApiService
         try
         {
             await RateLimitAsync();
-            
+
             var url = onlineOnly
                 ? $"auth/user/friends?apiKey={ApiKey}&offline=false&n={n}&offset={offset}"
                 : $"auth/user/friends?apiKey={ApiKey}&n={n}&offset={offset}";
-            
+
             var response = await _httpClient.GetAsync(url);
-            
+
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[FRIENDS-API] Error: {response.StatusCode}");
+                LoggingService.Warn("API", $"GetFriendsAsync failed — status: {response.StatusCode}");
                 return friends;
             }
 
             var content = await response.Content.ReadAsStringAsync();
-            var users = JsonConvert.DeserializeObject<List<JObject>>(content) ?? new List<JObject>();
+            var users = JsonConvert.DeserializeObject<List<JObject>>(content) ?? [];
 
             foreach (var user in users)
             {
@@ -2001,9 +2380,9 @@ public class VRChatApiService : IVRChatApiService
                     profilePic = user["currentAvatarThumbnailImageUrl"]?.ToString();
                 }
 
-                var tags = user["tags"]?.ToObject<List<string>>() ?? new List<string>();
+                var tags = user["tags"]?.ToObject<List<string>>() ?? [];
                 var isAgeVerified = tags.Contains("system_age_verified") || tags.Contains("system_age_verification_approved");
-                
+
                 friends.Add(new FriendInfo
                 {
                     UserId = user["id"]?.ToString() ?? string.Empty,
@@ -2017,12 +2396,12 @@ public class VRChatApiService : IVRChatApiService
                 });
             }
 
-            Console.WriteLine($"[FRIENDS-API] Retrieved {friends.Count} friends");
+            LoggingService.Debug("API", $"Retrieved {friends.Count} friend(s)");
             return friends;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[FRIENDS-API] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, "GetFriendsAsync exception");
             return friends;
         }
     }
@@ -2032,13 +2411,13 @@ public class VRChatApiService : IVRChatApiService
         try
         {
             await RateLimitAsync();
-            
+
             var url = $"instances/{worldId}:{instanceId}?apiKey={ApiKey}";
             var response = await _httpClient.GetAsync(url);
-            
+
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[INSTANCE-API] Error: {response.StatusCode}");
+                LoggingService.Warn("API", $"GetInstanceAsync failed for {worldId}:{instanceId} — status: {response.StatusCode}");
                 return null;
             }
 
@@ -2057,12 +2436,12 @@ public class VRChatApiService : IVRChatApiService
                 Capacity = data["capacity"]?.Value<int>() ?? 0,
                 UserCount = data["n_users"]?.Value<int>() ?? 0,
                 OwnerId = data["ownerId"]?.ToString(),
-                Tags = data["tags"]?.ToObject<List<string>>() ?? new List<string>()
+                Tags = data["tags"]?.ToObject<List<string>>() ?? []
             };
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[INSTANCE-API] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"GetInstanceAsync exception for {worldId}:{instanceId}");
             return null;
         }
     }
@@ -2085,20 +2464,20 @@ public class VRChatApiService : IVRChatApiService
 
             var response = await _httpClient.SendAsync(request);
             var content = await response.Content.ReadAsStringAsync();
-            
-            Console.WriteLine($"[INVITE-API] Invite status: {response.StatusCode}");
-            
+
+            LoggingService.Debug("API", $"InviteUserToInstance response: {response.StatusCode}");
+
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[INVITE-API] Error: {content}");
+                LoggingService.Warn("API", $"Invite to instance failed for user {userId} — status: {response.StatusCode}");
                 return false;
             }
-            
+
             return true;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[INVITE-API] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"InviteUserToInstanceAsync exception for user {userId}");
             return false;
         }
     }
@@ -2111,28 +2490,27 @@ public class VRChatApiService : IVRChatApiService
             var url = $"groups/{groupId}/requests?apiKey={ApiKey}";
             var response = await _httpClient.GetAsync(url);
             var content = await response.Content.ReadAsStringAsync();
-            
+
             LogHttp("GROUP-REQUESTS", url, response, content);
 
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[GROUP-REQUESTS] Failed to get join requests: {response.StatusCode}");
-                return new List<GroupJoinRequest>();
+                LoggingService.Warn("API", $"GetGroupJoinRequestsAsync failed for group {groupId} — status: {response.StatusCode}");
+                return [];
             }
 
             var json = JsonConvert.DeserializeObject<JArray>(content);
             if (json == null)
             {
-                return new List<GroupJoinRequest>();
+                return [];
             }
 
             var requests = new List<GroupJoinRequest>();
             foreach (var item in json)
             {
-                var userObj = item["user"] as JObject;
-                if (userObj == null) continue;
+                if (item["user"] is not JObject userObj) continue;
 
-                var tags = userObj["tags"]?.ToObject<List<string>>() ?? new List<string>();
+                var tags = userObj["tags"]?.ToObject<List<string>>() ?? [];
                 var isAgeVerified = tags.Any(t => t.Contains("system_age_verified") || t.Contains("age_verified"));
 
                 requests.Add(new GroupJoinRequest
@@ -2150,8 +2528,8 @@ public class VRChatApiService : IVRChatApiService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP-REQUESTS] Exception: {ex.Message}");
-            return new List<GroupJoinRequest>();
+            LoggingService.Error("API", ex, $"GetGroupJoinRequestsAsync exception for group {groupId}");
+            return [];
         }
     }
 
@@ -2163,7 +2541,7 @@ public class VRChatApiService : IVRChatApiService
 
             var payload = new
             {
-                action = action // "accept" or "reject"
+                action // "accept" or "reject"
             };
 
             var url = $"groups/{groupId}/requests/{userId}?apiKey={ApiKey}";
@@ -2178,16 +2556,16 @@ public class VRChatApiService : IVRChatApiService
 
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[GROUP-REQUEST-RESPOND] Failed to {action} user {userId}: {response.StatusCode}");
+                LoggingService.Warn("API", $"Failed to {action} join request for user {userId} — status: {response.StatusCode}");
                 return false;
             }
 
-            Console.WriteLine($"[GROUP-REQUEST-RESPOND] Successfully {action}ed user {userId}");
+            LoggingService.Debug("API", $"Join request for user {userId} successfully {action}ed");
             return true;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP-REQUEST-RESPOND] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"RespondToGroupJoinRequestAsync exception for user {userId}, action '{action}'");
             return false;
         }
     }
@@ -2195,26 +2573,26 @@ public class VRChatApiService : IVRChatApiService
     public async Task<List<GroupInstanceDetails>> GetGroupInstancesAsync(string groupId)
     {
         var instances = new List<GroupInstanceDetails>();
-        
+
         try
         {
             await RateLimitAsync();
-            
+
             var url = $"groups/{groupId}/instances?apiKey={ApiKey}";
-            Console.WriteLine($"[GROUP-INSTANCES] Fetching instances for group: {groupId}");
-            
+            LoggingService.Debug("API", $"Fetching instances for group: {groupId}");
+
             var response = await _httpClient.GetAsync(url);
             var content = await response.Content.ReadAsStringAsync();
             LogHttp("GROUP-INSTANCES", url, response, content);
-            
+
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[GROUP-INSTANCES] Failed to get instances: {response.StatusCode}");
+                LoggingService.Warn("API", $"GetGroupInstancesAsync failed for group {groupId} — status: {response.StatusCode}");
                 return instances;
             }
-            
+
             var json = JArray.Parse(content);
-            
+
             foreach (var item in json)
             {
                 try
@@ -2228,37 +2606,37 @@ public class VRChatApiService : IVRChatApiService
                         OwnerId = item["ownerId"]?.ToString() ?? "",
                         QueueEnabled = item["queueEnabled"]?.Value<bool>() ?? false
                     };
-                    
+
                     // Try to get age gate info
                     if (item["ageGate"] != null)
                     {
-                        instance.AgeGated = item["ageGate"].Value<bool>();
+                        instance.AgeGated = item["ageGate"]!.Value<bool>();
                     }
                     else if (item["ageVerified"] != null)
                     {
-                        instance.AgeGated = item["ageVerified"].Value<bool>();
+                        instance.AgeGated = item["ageVerified"]!.Value<bool>();
                     }
-                    
+
                     // Try to get world name from nested world object or separate field
                     if (item["world"] != null)
                     {
-                        instance.WorldName = item["world"]["name"]?.ToString() ?? "";
+                        instance.WorldName = item["world"]!["name"]?.ToString() ?? "";
                     }
                     else if (item["worldName"] != null)
                     {
-                        instance.WorldName = item["worldName"].ToString();
+                        instance.WorldName = item["worldName"]!.ToString();
                     }
-                    
+
                     // Try to get owner name
                     if (item["owner"] != null)
                     {
-                        instance.OwnerName = item["owner"]["displayName"]?.ToString() ?? "";
+                        instance.OwnerName = item["owner"]!["displayName"]?.ToString() ?? "";
                     }
                     else if (item["ownerDisplayName"] != null)
                     {
-                        instance.OwnerName = item["ownerDisplayName"].ToString();
+                        instance.OwnerName = item["ownerDisplayName"]!.ToString();
                     }
-                    
+
                     // Try to get creation time
                     if (item["createdAt"] != null || item["created_at"] != null)
                     {
@@ -2268,25 +2646,25 @@ public class VRChatApiService : IVRChatApiService
                             instance.CreatedAt = createdAt;
                         }
                     }
-                    
+
                     // Get access type
                     instance.AccessType = item["groupAccessType"]?.ToString() ?? item["accessType"]?.ToString();
-                    
+
                     instances.Add(instance);
                 }
                 catch (Exception parseEx)
                 {
-                    Console.WriteLine($"[GROUP-INSTANCES] Failed to parse instance: {parseEx.Message}");
+                    LoggingService.Warn("API", $"Failed to parse instance entry: {parseEx.Message}");
                 }
             }
-            
-            Console.WriteLine($"[GROUP-INSTANCES] Found {instances.Count} instances");
+
+            LoggingService.Debug("API", $"Found {instances.Count} active instance(s) for group {groupId}");
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP-INSTANCES] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"GetGroupInstancesAsync exception for group {groupId}");
         }
-        
+
         return instances;
     }
 
@@ -2295,27 +2673,27 @@ public class VRChatApiService : IVRChatApiService
         try
         {
             await RateLimitAsync();
-            
+
             var url = $"groups/{groupId}/instances/{instanceId}?apiKey={ApiKey}";
-            Console.WriteLine($"[GROUP-INSTANCE-DELETE] Deleting instance: {instanceId}");
-            
+            LoggingService.Debug("API", $"Deleting instance {instanceId} from group {groupId}");
+
             var request = new HttpRequestMessage(HttpMethod.Delete, url);
             var response = await _httpClient.SendAsync(request);
             var content = await response.Content.ReadAsStringAsync();
             LogHttp("GROUP-INSTANCE-DELETE", url, response, content);
-            
+
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[GROUP-INSTANCE-DELETE] Failed to delete instance: {response.StatusCode}");
+                LoggingService.Warn("API", $"Instance delete failed for {instanceId} — status: {response.StatusCode}");
                 return false;
             }
-            
-            Console.WriteLine($"[GROUP-INSTANCE-DELETE] Successfully deleted instance: {instanceId}");
+
+            LoggingService.Debug("API", $"Instance {instanceId} deleted successfully");
             return true;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[GROUP-INSTANCE-DELETE] Exception: {ex.Message}");
+            LoggingService.Error("API", ex, $"DeleteGroupInstanceAsync exception for instance {instanceId}");
             return false;
         }
     }
@@ -2325,7 +2703,7 @@ public class LoginResult
 {
     public bool Success { get; set; }
     public bool Requires2FA { get; set; }
-    public List<string> TwoFactorTypes { get; set; } = new();
+    public List<string> TwoFactorTypes { get; set; } = [];
     public string? UserId { get; set; }
     public string? DisplayName { get; set; }
     public string? Message { get; set; }
@@ -2336,7 +2714,7 @@ public class GroupMember
     public string UserId { get; set; } = "";
     public string DisplayName { get; set; } = "";
     public string? JoinedAt { get; set; }
-    public List<string> RoleIds { get; set; } = new();
+    public List<string> RoleIds { get; set; } = [];
     public bool? IsAgeVerified { get; set; }
 
     public string RoleSummary => RoleIds == null || RoleIds.Count == 0
@@ -2353,13 +2731,13 @@ public class GroupBanEntry
     public string? ExpiresAt { get; set; }
     public bool IsInstanceBan { get; set; }
     public bool WasMember { get; set; }
-    
+
     public string BanTypeDisplay => IsInstanceBan ? "Instance Ban" : "Group Ban";
     public string MembershipDisplay => WasMember ? "Was Member" : "Not Member";
-    
+
     // DateTime property for proper sorting
-    public DateTime BannedAtDateTime 
-    { 
+    public DateTime BannedAtDateTime
+    {
         get
         {
             if (DateTime.TryParse(BannedAt, out var date))
@@ -2376,7 +2754,7 @@ public class GroupJoinRequest
     public string? ProfilePicUrl { get; set; }
     public string? CreatedAt { get; set; }
     public bool IsAgeVerified { get; set; }
-    public List<string> Tags { get; set; } = new();
+    public List<string> Tags { get; set; } = [];
 }
 
 public class GroupRole
@@ -2384,7 +2762,7 @@ public class GroupRole
     public string RoleId { get; set; } = "";
     public string Name { get; set; } = "";
     public string? Description { get; set; }
-    public List<string> Permissions { get; set; } = new();
+    public List<string> Permissions { get; set; } = [];
 }
 
 public class UserDetails
@@ -2393,9 +2771,11 @@ public class UserDetails
     public string DisplayName { get; set; } = "";
     public string? Bio { get; set; }
     public string? ProfilePicUrl { get; set; }
-    public List<string> Badges { get; set; } = new();
-    public List<string> Tags { get; set; } = new();
+    public List<string> Badges { get; set; } = [];
+    public List<string> Tags { get; set; } = [];
     public bool IsAgeVerified { get; set; }
+    /// <summary>UTC timestamp of the user's last VRChat login (last_login field from API).</summary>
+    public DateTime? LastLogin { get; set; }
 }
 
 public class UserSearchResult
@@ -2405,7 +2785,7 @@ public class UserSearchResult
     public string? ProfilePicUrl { get; set; }
     public string? StatusDescription { get; set; }
     public bool IsAgeVerified { get; set; }
-    public List<string> Tags { get; set; } = new();
+    public List<string> Tags { get; set; } = [];
 }
 
 public class GroupMemberApiResult
@@ -2413,7 +2793,7 @@ public class GroupMemberApiResult
     public string UserId { get; set; } = "";
     public string DisplayName { get; set; } = "";
     public string? JoinedAt { get; set; }
-    public List<string> RoleIds { get; set; } = new();
+    public List<string> RoleIds { get; set; } = [];
     public bool IsRepresenting { get; set; }
 }
 
@@ -2467,10 +2847,10 @@ public class GroupCalendarEvent
     public string? ImageUrl { get; set; }
     public bool SendCreationNotification { get; set; }
     public bool IsDraft { get; set; }
-    public List<string> Languages { get; set; } = new();
-    public List<string> Platforms { get; set; } = new();
-    public List<string> Tags { get; set; } = new();
-    public List<string> RoleIds { get; set; } = new();
+    public List<string> Languages { get; set; } = [];
+    public List<string> Platforms { get; set; } = [];
+    public List<string> Tags { get; set; } = [];
+    public List<string> RoleIds { get; set; } = [];
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public DateTime? DeletedAt { get; set; }
@@ -2478,7 +2858,7 @@ public class GroupCalendarEvent
 
 internal class GroupEventListResponse
 {
-    public List<GroupCalendarEvent> Results { get; set; } = new();
+    public List<GroupCalendarEvent> Results { get; set; } = [];
     public int TotalCount { get; set; }
     public bool HasNext { get; set; }
 }
@@ -2513,8 +2893,8 @@ public class FriendInfo
     public string Status { get; set; } = "offline";
     public string Location { get; set; } = string.Empty;
     public bool IsAgeVerified { get; set; }
-    public List<string> Tags { get; set; } = new();
-    
+    public List<string> Tags { get; set; } = [];
+
     public bool IsOnline => Status == "active" || Status == "join me" || Status == "ask me";
     public bool IsInInstance => !string.IsNullOrEmpty(Location) && Location != "offline" && Location != "private";
 }
@@ -2528,5 +2908,7 @@ public class InstanceDetails
     public int Capacity { get; set; }
     public int UserCount { get; set; }
     public string? OwnerId { get; set; }
-    public List<string> Tags { get; set; } = new();
+    public List<string> Tags { get; set; } = [];
 }
+
+

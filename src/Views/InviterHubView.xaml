@@ -17,134 +17,114 @@
         </Grid.RowDefinitions>
 
         <!-- Header with Mode Selection -->
-        <Border Grid.Row="0" Background="#1E1E1E" CornerRadius="8" Padding="20" Margin="0,0,0,20">
+        <Border Grid.Row="0" Background="#1E1E1E" CornerRadius="8" Padding="10" Margin="0,0,0,10">
             <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
 
-                <!-- Title -->
-                <StackPanel Grid.Row="0" Margin="0,0,0,20">
-                    <TextBlock Text="📬 Inviter Hub" 
-                              FontSize="28" 
-                              FontWeight="Bold" 
-                              Foreground="White"/>
-                    <TextBlock Text="Invite users to groups, instances, or connect with friends" 
-                              Foreground="#888" 
-                              FontSize="14" 
-                              Margin="0,5,0,0"/>
-                </StackPanel>
+                <Button Grid.Column="0"
+                        Command="{Binding SelectModeCommand}"
+                        CommandParameter="VrcxDumper"
+                        Margin="5,0"
+                        Height="60">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
+                            <Setter Property="Background" Value="#424242"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding SelectedMode}" Value="VrcxDumper">
+                                    <Setter Property="Background" Value="#7C4DFF"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel Orientation="Vertical">
+                        <TextBlock Text="💾" FontSize="20" HorizontalAlignment="Center"/>
+                        <TextBlock Text="VRCX Dumper"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   HorizontalAlignment="Center"
+                                   Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Button>
 
-                <!-- Mode Selection Buttons -->
-                <Grid Grid.Row="1">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
+                <Button Grid.Column="1"
+                        Command="{Binding SelectModeCommand}"
+                        CommandParameter="InviteFromFile"
+                        Margin="5,0,0,0"
+                        Height="60">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
+                            <Setter Property="Background" Value="#424242"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding SelectedMode}" Value="InviteFromFile">
+                                    <Setter Property="Background" Value="#7C4DFF"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel Orientation="Vertical">
+                        <TextBlock Text="📁" FontSize="20" HorizontalAlignment="Center"/>
+                        <TextBlock Text="Invite from File"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   HorizontalAlignment="Center"
+                                   Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Button>
 
-                    <Button Grid.Column="0" 
-                           Command="{Binding SelectModeCommand}"
-                           CommandParameter="GroupInviter"
-                           Margin="0,0,5,0"
-                           Height="60">
-                        <Button.Style>
-                            <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
-                                <Setter Property="Background" Value="#424242"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding SelectedMode}" Value="GroupInviter">
-                                        <Setter Property="Background" Value="#7C4DFF"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                        <StackPanel Orientation="Vertical">
-                            <TextBlock Text="📨" FontSize="20" HorizontalAlignment="Center"/>
-                            <TextBlock Text="Group Inviter" 
-                                      FontSize="12" 
-                                      FontWeight="SemiBold"
-                                      HorizontalAlignment="Center"
-                                      Margin="0,4,0,0"/>
-                        </StackPanel>
-                    </Button>
+                <Button Grid.Column="2"
+                        Command="{Binding SelectModeCommand}"
+                        CommandParameter="InviteConsole"
+                        Margin="5,0,0,0"
+                        Height="60">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
+                            <Setter Property="Background" Value="#424242"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding SelectedMode}" Value="InviteConsole">
+                                    <Setter Property="Background" Value="#7C4DFF"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel Orientation="Vertical">
+                        <materialDesign:PackIcon Kind="ConsoleLine" Width="20" Height="20" HorizontalAlignment="Center"/>
+                        <TextBlock Text="Invite Console"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   HorizontalAlignment="Center"
+                                   Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Button>
 
-                    <Button Grid.Column="1"  
-                           Command="{Binding SelectModeCommand}"
-                           CommandParameter="InstanceInviter"
-                           Margin="5,0"
-                           Height="60">
-                        <Button.Style>
-                            <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
-                                <Setter Property="Background" Value="#424242"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding SelectedMode}" Value="InstanceInviter">
-                                        <Setter Property="Background" Value="#7C4DFF"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                        <StackPanel Orientation="Vertical">
-                            <TextBlock Text="💌" FontSize="20" HorizontalAlignment="Center"/>
-                            <TextBlock Text="Instance Inviter" 
-                                      FontSize="12" 
-                                      FontWeight="SemiBold"
-                                      HorizontalAlignment="Center"
-                                      Margin="0,4,0,0"/>
-                        </StackPanel>
-                    </Button>
-
-                    <Button Grid.Column="2" 
-                           Command="{Binding SelectModeCommand}"
-                           CommandParameter="FriendInviter"
-                           Margin="5,0"
-                           Height="60">
-                        <Button.Style>
-                            <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
-                                <Setter Property="Background" Value="#424242"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding SelectedMode}" Value="FriendInviter">
-                                        <Setter Property="Background" Value="#7C4DFF"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                        <StackPanel Orientation="Vertical">
-                            <TextBlock Text="👥" FontSize="20" HorizontalAlignment="Center"/>
-                            <TextBlock Text="Friend Manager" 
-                                      FontSize="12" 
-                                      FontWeight="SemiBold"
-                                      HorizontalAlignment="Center"
-                                      Margin="0,4,0,0"/>
-                        </StackPanel>
-                    </Button>
-
-                    <Button Grid.Column="3" 
-                           Command="{Binding SelectModeCommand}"
-                           CommandParameter="GameLog"
-                           Margin="5,0,0,0"
-                           Height="60">
-                        <Button.Style>
-                            <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
-                                <Setter Property="Background" Value="#424242"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding SelectedMode}" Value="GameLog">
-                                        <Setter Property="Background" Value="#7C4DFF"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                        <StackPanel Orientation="Vertical">
-                            <TextBlock Text="📜" FontSize="20" HorizontalAlignment="Center"/>
-                            <TextBlock Text="Game Log" 
-                                      FontSize="12" 
-                                      FontWeight="SemiBold"
-                                      HorizontalAlignment="Center"
-                                      Margin="0,4,0,0"/>
-                        </StackPanel>
-                    </Button>
-                </Grid>
+                <Button Grid.Column="3"
+                        Command="{Binding SelectModeCommand}"
+                        CommandParameter="ListCombiner"
+                        Margin="5,0,0,0"
+                        Height="60">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
+                            <Setter Property="Background" Value="#424242"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding SelectedMode}" Value="ListCombiner">
+                                    <Setter Property="Background" Value="#7C4DFF"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel Orientation="Vertical">
+                        <materialDesign:PackIcon Kind="TableMergeCells" Width="20" Height="20" HorizontalAlignment="Center"/>
+                        <TextBlock Text="List Combiner"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   HorizontalAlignment="Center"
+                                   Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Button>
             </Grid>
         </Border>
 
@@ -152,34 +132,34 @@
         <Border Grid.Row="1" Background="Transparent">
             <ContentControl>
                 <ContentControl.Resources>
-                    <DataTemplate DataType="{x:Type viewmodels:InviteToGroupViewModel}">
-                        <views:InviteToGroupView/>
+                    <DataTemplate DataType="{x:Type viewmodels:VrcxDumperViewModel}">
+                        <views:VrcxDumperView/>
                     </DataTemplate>
-                    <DataTemplate DataType="{x:Type viewmodels:InstanceInviterViewModel}">
-                        <views:InstanceInviterView/>
+                    <DataTemplate DataType="{x:Type viewmodels:InviteFromFileViewModel}">
+                        <views:InviteFromFileView/>
                     </DataTemplate>
-                    <DataTemplate DataType="{x:Type viewmodels:FriendInviterViewModel}">
-                        <views:FriendInviterView/>
+                    <DataTemplate DataType="{x:Type viewmodels:InviteConsoleViewModel}">
+                        <views:InviteConsoleView/>
                     </DataTemplate>
-                    <DataTemplate DataType="{x:Type viewmodels:GameLogViewModel}">
-                        <views:GameLogView/>
+                    <DataTemplate DataType="{x:Type viewmodels:ListCombinerViewModel}">
+                        <views:ListCombinerView/>
                     </DataTemplate>
                 </ContentControl.Resources>
                 <ContentControl.Style>
                     <Style TargetType="ContentControl">
-                        <Setter Property="Content" Value="{Binding InviteToGroupVM}"/>
+                        <Setter Property="Content" Value="{Binding VrcxDumperVM}"/>
                         <Style.Triggers>
-                            <DataTrigger Binding="{Binding SelectedMode}" Value="GroupInviter">
-                                <Setter Property="Content" Value="{Binding InviteToGroupVM}"/>
+                            <DataTrigger Binding="{Binding SelectedMode}" Value="VrcxDumper">
+                                <Setter Property="Content" Value="{Binding VrcxDumperVM}"/>
                             </DataTrigger>
-                            <DataTrigger Binding="{Binding SelectedMode}" Value="InstanceInviter">
-                                <Setter Property="Content" Value="{Binding InstanceInviterVM}"/>
+                            <DataTrigger Binding="{Binding SelectedMode}" Value="InviteFromFile">
+                                <Setter Property="Content" Value="{Binding InviteFromFileVM}"/>
                             </DataTrigger>
-                            <DataTrigger Binding="{Binding SelectedMode}" Value="FriendInviter">
-                                <Setter Property="Content" Value="{Binding FriendInviterVM}"/>
+                            <DataTrigger Binding="{Binding SelectedMode}" Value="InviteConsole">
+                                <Setter Property="Content" Value="{Binding InviteConsoleVM}"/>
                             </DataTrigger>
-                            <DataTrigger Binding="{Binding SelectedMode}" Value="GameLog">
-                                <Setter Property="Content" Value="{Binding GameLogVM}"/>
+                            <DataTrigger Binding="{Binding SelectedMode}" Value="ListCombiner">
+                                <Setter Property="Content" Value="{Binding ListCombinerVM}"/>
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>

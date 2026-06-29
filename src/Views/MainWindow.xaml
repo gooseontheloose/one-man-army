@@ -4,12 +4,17 @@
         xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
         xmlns:vm="clr-namespace:VRCGroupTools.ViewModels"
         xmlns:views="clr-namespace:VRCGroupTools.Views"
-        Title="VRC Group Tools" 
+        Title="VRC Account Farm" 
         Height="800" Width="1400"
         MinHeight="700" MinWidth="1100"
         WindowStartupLocation="CenterScreen"
         Background="#1E1E1E"
+        WindowStyle="SingleBorderWindow"
         ResizeMode="CanResize">
+    
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0" ResizeBorderThickness="5" GlassFrameThickness="0" CornerRadius="0"/>
+    </WindowChrome.WindowChrome>
     
     <!-- DataContext is set in code-behind to use DI singleton -->
     
@@ -21,38 +26,277 @@
             </Grid.RowDefinitions>
             
             <!-- Title Bar -->
-            <Border Grid.Row="0" Background="#252526" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
+            <Border Grid.Row="0" Background="#252526">
                 <Grid>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="15,0,0,0">
-                        <TextBlock Text="🎮 VRC Group Tools" 
+                    <!-- Three columns: pinned title | flexible drag spacer | pinned controls -->
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Col 0: App title (drag region) -->
+                    <StackPanel Grid.Column="0"
+                                Orientation="Horizontal" VerticalAlignment="Center"
+                                Margin="15,0,0,0"
+                                MouseLeftButtonDown="TitleBar_MouseLeftButtonDown"
+                                Background="Transparent">
+                        <TextBlock Text="🎮 VRC Account Farm"
                                    Foreground="#CCCCCC"
                                    FontWeight="SemiBold"
                                    VerticalAlignment="Center"/>
-                        <TextBlock Text="{Binding AppVersion}" 
+                        <TextBlock Text="{Binding AppVersion}"
                                    Foreground="#666"
                                    Margin="10,0,0,0"
                                    VerticalAlignment="Center"/>
                     </StackPanel>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,5,0">
-                        <Button Content="⚙️" Width="45" Height="40"
-                            Command="{Binding SelectModuleCommand}"
-                            CommandParameter="AppSettings"
-                            Style="{StaticResource MaterialDesignFlatButton}" Foreground="White"
-                            FontSize="18"
-                            Padding="0"
-                            ToolTip="Application settings"/>
-                        <Button Content="─" Width="45" Height="40" Click="MinimizeButton_Click"
+
+                    <!-- Col 1: Centre drag spacer -->
+                    <Border Grid.Column="1"
+                            Background="Transparent"
+                            MouseLeftButtonDown="TitleBar_MouseLeftButtonDown"/>
+
+                    <!-- Col 2: Controls — app actions | divider | window chrome -->
+                    <StackPanel Grid.Column="2"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center">
+
+                        <!-- ── App action group ── -->
+
+                        <!-- Accounts popup -->
+                        <materialDesign:PopupBox Height="40" MinWidth="50"
+                                                 PlacementMode="BottomAndAlignRightEdges"
+                                                 StaysOpen="True"
+                                                 IsPopupOpen="{Binding IsAccountsPopupOpen, Mode=TwoWay}"
+                                                 ToolTip="Accounts"
+                                                 Margin="0,0,4,0">
+                            <materialDesign:PopupBox.ToggleContent>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0">
+                                    <materialDesign:PackIcon Kind="AccountCircle" Width="18" Height="18"
+                                                             Foreground="White" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock Text="Accounts" VerticalAlignment="Center"
+                                               Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+                                </StackPanel>
+                            </materialDesign:PopupBox.ToggleContent>
+                            <Border MinWidth="320" MaxWidth="480" Background="#2D2D30" Padding="0,6">
+                                <StackPanel>
+                                    <TextBlock Text="SAVED ACCOUNTS" Foreground="#555" FontSize="10"
+                                               FontWeight="SemiBold" Margin="14,2,14,8"/>
+                                    <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto">
+                                        <ItemsControl ItemsSource="{Binding AccountLogin.SavedAccounts}">
+                                            <ItemsControl.ItemContainerStyle>
+                                                <Style>
+                                                    <Setter Property="FrameworkElement.HorizontalAlignment" Value="Stretch"/>
+                                                </Style>
+                                            </ItemsControl.ItemContainerStyle>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button HorizontalContentAlignment="Stretch"
+                                                            HorizontalAlignment="Stretch"
+                                                            Height="Auto"
+                                                            Padding="12,10"
+                                                            Command="{Binding DataContext.SwitchToSavedAccountCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            CommandParameter="{Binding}"
+                                                            Style="{StaticResource MaterialDesignFlatButton}"
+                                                            Foreground="White">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="14"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                            </Grid.ColumnDefinitions>
+
+                                                            <!-- Session status dot -->
+                                                            <Ellipse Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center">
+                                                                <Ellipse.Style>
+                                                                    <Style TargetType="Ellipse">
+                                                                        <Setter Property="Fill" Value="#555"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding SessionStatus}" Value="Ok">
+                                                                                <Setter Property="Fill" Value="#4CAF50"/>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsManualAuth">
+                                                                                <Setter Property="Fill" Value="#FF9800"/>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsReLogin">
+                                                                                <Setter Property="Fill" Value="#F44336"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Ellipse.Style>
+                                                            </Ellipse>
+
+                                                            <!-- Name + email + trust rank -->
+                                                            <StackPanel Grid.Column="1" Margin="8,0" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding DisplayName, Mode=OneWay}"
+                                                                           FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap"/>
+                                                                <TextBlock Text="{Binding LoginUsername, Mode=OneWay}"
+                                                                           Foreground="#888" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                                                <Border CornerRadius="8" Padding="6,2" Margin="0,4,0,0"
+                                                                        HorizontalAlignment="Left">
+                                                                    <Border.Style>
+                                                                        <Style TargetType="Border">
+                                                                            <Setter Property="Background" Value="#333"/>
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding TrustRank}" Value="Trusted User">
+                                                                                    <Setter Property="Background" Value="#E65100"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding TrustRank}" Value="Known User">
+                                                                                    <Setter Property="Background" Value="#8143E6"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding TrustRank}" Value="User">
+                                                                                    <Setter Property="Background" Value="#1565C0"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding TrustRank}" Value="New User">
+                                                                                    <Setter Property="Background" Value="#2E7D32"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding TrustRank}" Value="Visitor">
+                                                                                    <Setter Property="Background" Value="#444"/>
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </Border.Style>
+                                                                    <TextBlock Text="{Binding TrustRank}" Foreground="White"
+                                                                               FontSize="10" FontWeight="SemiBold"/>
+                                                                </Border>
+                                                            </StackPanel>
+
+                                                            <!-- Pause button + status label -->
+                                                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="6,0,0,0">
+                                                                <Button Content="{Binding PauseButtonLabel, Mode=OneWay}"
+                                                                        Command="{Binding DataContext.ToggleAccountPauseCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                        CommandParameter="{Binding}"
+                                                                        Padding="6,0" Height="22" FontSize="10"
+                                                                        HorizontalAlignment="Right"
+                                                                        ToolTip="Pause or resume inviting for this account">
+                                                                    <Button.Style>
+                                                                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                                                            <Setter Property="Foreground" Value="#FF9800"/>
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding IsPausedForInviting}" Value="True">
+                                                                                    <Setter Property="Foreground" Value="#4CAF50"/>
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </Button.Style>
+                                                                </Button>
+                                                                <TextBlock HorizontalAlignment="Right" FontSize="10" Margin="0,4,0,0">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="Text" Value="Unknown"/>
+                                                                            <Setter Property="Foreground" Value="#555"/>
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding SessionStatus}" Value="Ok">
+                                                                                    <Setter Property="Text" Value="Active"/>
+                                                                                    <Setter Property="Foreground" Value="#4CAF50"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsManualAuth">
+                                                                                    <Setter Property="Text" Value="2FA Required"/>
+                                                                                    <Setter Property="Foreground" Value="#FF9800"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsReLogin">
+                                                                                    <Setter Property="Text" Value="Locked Out"/>
+                                                                                    <Setter Property="Foreground" Value="#F44336"/>
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                    <Separator Background="#3D3D3D" Margin="0,6"/>
+                                    <Grid Margin="8,0,8,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button Content="Add Account" Grid.Column="0"
+                                                Command="{Binding AddAccountCommand}"
+                                                Style="{StaticResource MaterialDesignFlatButton}"
+                                                Foreground="#7C4DFF" HorizontalAlignment="Stretch"/>
+                                        <Button Grid.Column="1"
+                                                Command="{Binding SelectModuleCommand}"
+                                                CommandParameter="AccountManagement"
+                                                Style="{StaticResource MaterialDesignFlatButton}"
+                                                Foreground="#888" Padding="8,0"
+                                                ToolTip="Open Account Management page">
+                                            <StackPanel Orientation="Horizontal">
+                                                <materialDesign:PackIcon Kind="Cog" Width="14" Height="14"
+                                                                         VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                <TextBlock Text="Manage" VerticalAlignment="Center" FontSize="11"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </materialDesign:PopupBox>
+
+                        <!-- Settings popup -->
+                        <materialDesign:PopupBox Height="40" Width="45"
+                                                 PlacementMode="BottomAndAlignRightEdges"
+                                                 ToolTip="Settings"
+                                                 Foreground="#AAAAAA"
+                                                 Margin="0,0,2,0">
+                            <materialDesign:PopupBox.ToggleContent>
+                                <materialDesign:PackIcon Kind="Cog" Width="18" Height="18"
+                                                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </materialDesign:PopupBox.ToggleContent>
+                            <Border Background="#2D2D30" Padding="16,12" MinWidth="230">
+                                <StackPanel>
+                                    <TextBlock Text="SETTINGS" Foreground="#666" FontSize="10"
+                                               FontWeight="SemiBold" Margin="0,0,0,12"/>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ToggleButton IsChecked="{Binding IsDebugMode, Mode=TwoWay}"
+                                                      Style="{StaticResource MaterialDesignSwitchToggleButton}"
+                                                      Margin="0,0,12,0"
+                                                      VerticalAlignment="Center"/>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="Debug Mode" Foreground="White"
+                                                       FontSize="12" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Show console + full diagnostic logs"
+                                                       Foreground="#888" FontSize="10"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </materialDesign:PopupBox>
+
+                        <!-- Info button -->
+                        <Button Width="45" Height="40" Click="InfoButton_Click"
+                                Style="{StaticResource MaterialDesignFlatButton}" Foreground="#7C4DFF"
+                                ToolTip="Information" Padding="0">
+                            <materialDesign:PackIcon Kind="InformationOutline" Width="18" Height="18"
+                                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Button>
+
+                        <!-- Thin divider between app controls and window chrome -->
+                        <Rectangle Width="1" Height="16" Fill="#3D3D3D"
+                                   VerticalAlignment="Center" Margin="6,0,5,0"/>
+
+                        <!-- ── Window chrome group ── -->
+                        <Button Width="45" Height="40" Click="MinimizeButton_Click"
                                 Style="{StaticResource MaterialDesignFlatButton}" Foreground="White"
-                                FontSize="16"
-                                Padding="0"/>
-                        <Button Content="□" Width="45" Height="40" Click="MaximizeButton_Click"
+                                Padding="0">
+                            <materialDesign:PackIcon Kind="WindowMinimize" Width="18" Height="18"
+                                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Button>
+                        <Button Width="45" Height="40" Click="MaximizeButton_Click"
                                 Style="{StaticResource MaterialDesignFlatButton}" Foreground="White"
-                                FontSize="16"
-                                Padding="0"/>
-                        <Button Content="✕" Width="45" Height="40" Click="CloseButton_Click"
+                                Padding="0">
+                            <materialDesign:PackIcon Kind="WindowMaximize" Width="18" Height="18"
+                                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Button>
+                        <Button Width="45" Height="40" Click="CloseButton_Click"
                                 Style="{StaticResource MaterialDesignFlatButton}" Foreground="White"
-                                FontSize="16"
-                                Padding="0"/>
+                                Padding="0">
+                            <materialDesign:PackIcon Kind="Close" Width="18" Height="18"
+                                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Button>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -65,19 +309,19 @@
                 </Grid.ColumnDefinitions>
                 
                 <!-- Sidebar -->
-                <Border Grid.Column="0" Background="#252526" Padding="15">
+                <Border Grid.Column="0" Background="#252526">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        
+
                         <!-- User Info -->
-                        <StackPanel Grid.Row="0" Margin="0,0,0,20">
-                            <Border Width="60" Height="60" HorizontalAlignment="Center" CornerRadius="30" ClipToBounds="True">
+                        <StackPanel Grid.Row="0" Margin="16,16,16,12" HorizontalAlignment="Center">
+                            <Border Width="48" Height="48" HorizontalAlignment="Center"
+                                    CornerRadius="24" ClipToBounds="True" Margin="0,0,0,9">
                                 <Border.Background>
                                     <ImageBrush ImageSource="{Binding UserProfilePicUrl}" Stretch="UniformToFill"/>
                                 </Border.Background>
@@ -91,234 +335,301 @@
                                     </Style>
                                 </Border.Style>
                             </Border>
-                            <TextBlock Text="{Binding WelcomeMessage}" 
+                            <TextBlock Text="{Binding WelcomeMessage}"
                                        Foreground="White"
                                        FontWeight="SemiBold"
+                                       FontSize="13"
                                        HorizontalAlignment="Center"
-                                       Margin="0,10,0,0"
                                        TextWrapping="Wrap"
-                                       TextAlignment="Center"/>
+                                       TextAlignment="Center"
+                                       MaxWidth="200"/>
                         </StackPanel>
-                        
+
                         <!-- Group Selection -->
-                        <Border Grid.Row="1" Background="#2D2D30" CornerRadius="8" Padding="12" Margin="0,0,0,20">
-                            <StackPanel>
-                                <TextBlock Text="Managed Groups" Foreground="#AAA" FontSize="12" Margin="0,0,0,8"/>
-                                <ComboBox ItemsSource="{Binding ManagedGroups}"
-                                          SelectedItem="{Binding SelectedGroup}"
-                                          DisplayMemberPath="DisplayName"
-                                          FontSize="11"
-                                          Foreground="White"
-                                          Style="{StaticResource MaterialDesignOutlinedComboBox}">
-                                    <ComboBox.ItemContainerStyle>
-                                        <Style TargetType="ComboBoxItem" BasedOn="{StaticResource MaterialDesignComboBoxItemStyle}">
-                                            <Setter Property="Foreground" Value="White"/>
-                                        </Style>
-                                    </ComboBox.ItemContainerStyle>
-                                </ComboBox>
-                                
-                                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                                    <Button Content="+ Add Group"
-                                            Command="{Binding ShowAddGroupDialogCommand}"
-                                            Height="32"
-                                            FontSize="11"
-                                            Margin="0,0,5,0"
-                                            Style="{StaticResource MaterialDesignRaisedButton}"/>
-                                    <Button Content="− Remove"
-                                            Command="{Binding RemoveSelectedGroupCommand}"
-                                            Height="32"
-                                            FontSize="11"
-                                            Margin="0,0,5,0"
-                                            Style="{StaticResource MaterialDesignOutlinedButton}"/>
+                        <Border Grid.Row="1" Margin="12,0,12,0">
+                            <Border Background="#2D2D30" CornerRadius="6" Padding="12">
+                                <StackPanel>
+                                    <TextBlock Text="ACTIVE GROUP" Foreground="#555" FontSize="10"
+                                               FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                    <ComboBox ItemsSource="{Binding ManagedGroups}"
+                                              SelectedItem="{Binding SelectedGroup}"
+                                              FontSize="11"
+                                              Foreground="White"
+                                              Style="{StaticResource MaterialDesignOutlinedComboBox}"
+                                              IsTextSearchEnabled="False">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding DisplayName}" Foreground="White"/>
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                        <ComboBox.ItemContainerStyle>
+                                            <Style TargetType="ComboBoxItem" BasedOn="{StaticResource MaterialDesignComboBoxItemStyle}">
+                                                <Setter Property="Foreground" Value="White"/>
+                                            </Style>
+                                        </ComboBox.ItemContainerStyle>
+                                    </ComboBox>
+
+                                    <Grid Margin="0,8,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="6"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button Content="+ Add Group"
+                                                Command="{Binding ShowAddGroupDialogCommand}"
+                                                Grid.Column="0"
+                                                Height="28"
+                                                FontSize="11"
+                                                Style="{StaticResource MaterialDesignRaisedButton}"/>
+                                        <Button Content="Remove"
+                                                Command="{Binding RemoveSelectedGroupCommand}"
+                                                Grid.Column="2"
+                                                Height="28"
+                                                FontSize="11"
+                                                Style="{StaticResource MaterialDesignOutlinedButton}"/>
+                                    </Grid>
+
+                                    <Button Command="{Binding DiscoverMyGroupsCommand}"
+                                            Height="28"
+                                            Margin="0,6,0,0"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Center">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                                <Setter Property="Foreground" Value="#888"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDiscoveringGroups}" Value="True">
+                                                        <Setter Property="IsEnabled" Value="False"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <materialDesign:PackIcon Kind="Magnify" Width="13" Height="13"
+                                                                     VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                            <TextBlock VerticalAlignment="Center" FontSize="11">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Text" Value="Discover My Groups"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsDiscoveringGroups}" Value="True">
+                                                                <Setter Property="Text" Value="Discovering..."/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </Button>
                                 </StackPanel>
-                                
-                                <Button Command="{Binding DiscoverMyGroupsCommand}"
-                                        Height="36"
-                                        FontSize="11"
-                                        Margin="0,10,0,0">
+                            </Border>
+                        </Border>
+
+                        <!-- Navigation -->
+                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" Margin="0,14,0,0">
+                            <StackPanel>
+
+                                <!-- OVERVIEW -->
+                                <TextBlock Text="OVERVIEW" Foreground="#444" FontSize="10"
+                                           FontWeight="SemiBold" Margin="20,0,0,4"/>
+                                <Button Command="{Binding SelectModuleCommand}"
+                                        CommandParameter="GroupInfo"
+                                        HorizontalContentAlignment="Left"
+                                        Height="38" Padding="20,0">
                                     <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
-                                            <Setter Property="Content" Value="🔍 Discover My Groups"/>
+                                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                            <Setter Property="Foreground" Value="#888"/>
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsDiscoveringGroups}" Value="True">
-                                                    <Setter Property="Content" Value="⏳ Discovering..."/>
-                                                    <Setter Property="IsEnabled" Value="False"/>
+                                                <DataTrigger Binding="{Binding CurrentModule}" Value="GroupInfo">
+                                                    <Setter Property="Foreground" Value="#7C4DFF"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="InformationOutline" Width="16" Height="16"
+                                                                 VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <TextBlock Text="Group Info" VerticalAlignment="Center" FontSize="12"/>
+                                    </StackPanel>
                                 </Button>
-                            </StackPanel>
-                        </Border>
-                        
-                        <!-- Navigation -->
-                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-                            <StackPanel>
-                                <TextBlock Text="MODULES" Foreground="#666" FontSize="11" Margin="0,0,0,10"/>
-                                    <Button Content="ℹ️  Group Info"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="GroupInfo"
-                                        HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>
-                                    <Button Content="📮  Group Posts"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="GroupPosts"
-                                        HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>                                    <Button Content="📥  Join Requests"
-                                        Command="{Binding SelectModuleCommand}"
+
+                                <!-- Separator -->
+                                <Rectangle Height="1" Fill="#2A2A2A" Margin="16,10,16,6"/>
+
+                                <!-- GROUP — everything that operates on the group itself -->
+                                <TextBlock Text="GROUP" Foreground="#444" FontSize="10"
+                                           FontWeight="SemiBold" Margin="20,0,0,4"/>
+                                <Button Command="{Binding SelectModuleCommand}"
                                         CommandParameter="GroupJoinRequests"
                                         HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>                                    <Button Content="📨  Inviter Hub"
-                                        Command="{Binding SelectModuleCommand}"
+                                        Height="38" Padding="20,0">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                            <Setter Property="Foreground" Value="#888"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding CurrentModule}" Value="GroupJoinRequests">
+                                                    <Setter Property="Foreground" Value="#7C4DFF"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="AccountArrowRight" Width="16" Height="16"
+                                                                 VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <TextBlock Text="Join Requests" VerticalAlignment="Center" FontSize="12"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Command="{Binding SelectModuleCommand}"
                                         CommandParameter="InviterHub"
                                         HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="#7C4DFF"
-                                        FontWeight="SemiBold"/>
-                                    <Button Content="🔍  18+ Badge Scanner"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="BadgeScanner"
+                                        Height="38" Padding="20,0">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                            <Setter Property="Foreground" Value="#888"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding CurrentModule}" Value="InviterHub">
+                                                    <Setter Property="Foreground" Value="#7C4DFF"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="Send" Width="16" Height="16"
+                                                                 VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <TextBlock Text="Inviter Hub" VerticalAlignment="Center" FontSize="12"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Command="{Binding SelectModuleCommand}"
+                                        CommandParameter="GroupJoiner"
                                         HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>
-                                <Button Content="👥  User Search"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="UserSearch"
+                                        Height="38" Padding="20,0">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                            <Setter Property="Foreground" Value="#888"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding CurrentModule}" Value="GroupJoiner">
+                                                    <Setter Property="Foreground" Value="#7C4DFF"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="Earth" Width="16" Height="16"
+                                                                 VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <TextBlock Text="Group Joiner" VerticalAlignment="Center" FontSize="12"/>
+                                    </StackPanel>
+                                </Button>
+                                <!-- Separator -->
+                                <Rectangle Height="1" Fill="#2A2A2A" Margin="16,10,16,6"/>
+
+                                <!-- ACCOUNTS — actions that operate across saved accounts -->
+                                <TextBlock Text="ACCOUNTS" Foreground="#444" FontSize="10"
+                                           FontWeight="SemiBold" Margin="20,0,0,4"/>
+                                <Button Command="{Binding SelectModuleCommand}"
+                                        CommandParameter="AccountManagement"
                                         HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>
-                                    <Button Content="📑  Members"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="Members"
+                                        Height="38" Padding="20,0">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                            <Setter Property="Foreground" Value="#888"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding CurrentModule}" Value="AccountManagement">
+                                                    <Setter Property="Foreground" Value="#7C4DFF"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="AccountCog" Width="16" Height="16"
+                                                                 VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <TextBlock Text="Account Management" VerticalAlignment="Center" FontSize="12"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Command="{Binding SelectModuleCommand}"
+                                        CommandParameter="AvatarSync"
                                         HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>
-                                    <Button Content="⛔  Bans"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="Bans"
+                                        Height="38" Padding="20,0">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                            <Setter Property="Foreground" Value="#888"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding CurrentModule}" Value="AvatarSync">
+                                                    <Setter Property="Foreground" Value="#7C4DFF"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="AccountCircle" Width="16" Height="16"
+                                                                 VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <TextBlock Text="Avatar Sync" VerticalAlignment="Center" FontSize="12"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Command="{Binding SelectModuleCommand}"
+                                        CommandParameter="FriendSpam"
                                         HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>
-                                <Button Content="💾  Member Backup"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="MemberBackup"
+                                        Height="38" Padding="20,0">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                            <Setter Property="Foreground" Value="#888"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding CurrentModule}" Value="FriendSpam">
+                                                    <Setter Property="Foreground" Value="#7C4DFF"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="AccountPlus" Width="16" Height="16"
+                                                                 VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <TextBlock Text="Friend Spam" VerticalAlignment="Center" FontSize="12"/>
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- Separator -->
+                                <Rectangle Height="1" Fill="#2A2A2A" Margin="16,10,16,6"/>
+
+                                <!-- MODERATION -->
+                                <TextBlock Text="MODERATION" Foreground="#444" FontSize="10"
+                                           FontWeight="SemiBold" Margin="20,0,0,4"/>
+                                <Button Command="{Binding SelectModuleCommand}"
+                                        CommandParameter="ReportHub"
                                         HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="#29B6F6"
-                                        FontWeight="SemiBold"/>
-                                <Button Content="📋  Audit Logs"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="AuditLogs"
-                                        HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>
-                                    <Button Content="🗓️  Calendar Events"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="CalendarEvents"
-                                        HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>
-                                    <Button Content="🚀  Instance Creator"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="InstanceCreator"
-                                        HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>
-                                <Button Content="🔔  Discord"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="Discord"
-                                        HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="White"/>
-                                <Button Content="🛡️  Security"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="Security"
-                                        HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="#FFC107"
-                                        FontWeight="SemiBold"/>
-                                <Button Content="⏱️  Auto Closer"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="AutoCloser"
-                                        HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="#FF9800"
-                                        FontWeight="SemiBold"/>
-                                <Button Content="🚨  Kill Switch"
-                                        Command="{Binding SelectModuleCommand}"
-                                        CommandParameter="KillSwitch"
-                                        HorizontalContentAlignment="Left"
-                                        Height="40"
-                                        Margin="0,0,0,5"
-                                        Style="{StaticResource MaterialDesignFlatButton}"
-                                        Foreground="#F44336"
-                                        FontWeight="SemiBold"/>
+                                        Height="38" Padding="20,0">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                            <Setter Property="Foreground" Value="#888"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding CurrentModule}" Value="ReportHub">
+                                                    <Setter Property="Foreground" Value="#7C4DFF"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="AlertOctagon" Width="16" Height="16"
+                                                                 VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <TextBlock Text="Report Hub" VerticalAlignment="Center" FontSize="12"/>
+                                    </StackPanel>
+                                </Button>
+
                             </StackPanel>
                         </ScrollViewer>
-                        
-                        <!-- Logout -->
-                        <Button Grid.Row="4" 
-                                Content="🚪  Logout"
-                                Command="{Binding LogoutCommand}"
-                                HorizontalContentAlignment="Left"
-                                Height="40"
-                                Margin="0,0,0,30"
-                                Style="{StaticResource MaterialDesignFlatButton}"
-                                Foreground="#F44336"/>
-                        
-                        <!-- Footer Credits -->
-                        <Border Grid.Row="4" VerticalAlignment="Bottom" Margin="0,0,0,5">
-							<TextBlock HorizontalAlignment="Center" FontSize="10">
-								<Run Text="VRCGT repaired by " Foreground="#555"/>
 
-								<Hyperlink NavigateUri="https://vrchat.com/home/user/usr_8ed12f82-595c-4586-9838-b2d9038f3dd7"
-										   RequestNavigate="Hyperlink_RequestNavigate"
-										   Foreground="#7C4DFF">
-									Raven
-								</Hyperlink>
-
-								<Run Text=" - " Foreground="#555"/>
-
-								<Hyperlink NavigateUri="https://github.com/Velvet-wings-studios/VRCGT"
-										   RequestNavigate="Hyperlink_RequestNavigate"
-										   Foreground="#7C4DFF">
-									GitHub
-								</Hyperlink>
-							</TextBlock>
-						</Border>
+                        <!-- API Status -->
+                        <Border Grid.Row="3" BorderThickness="0,1,0,0" BorderBrush="#2A2A2A"
+                                Padding="16,10,16,12">
+                            <StackPanel Orientation="Horizontal" ToolTip="VRChat API Status">
+                                <Ellipse Width="8" Height="8" Fill="{Binding ApiStatusColor}"
+                                         VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="VRChat API" Foreground="#555" FontSize="10" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding ApiStatusText}" Foreground="#999" FontSize="11"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="180"
+                                               ToolTip="{Binding ApiStatusText}"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
                     </Grid>
                 </Border>
                 
@@ -326,14 +637,8 @@
                 <Border Grid.Column="1" Padding="20">
                     <ContentControl Content="{Binding}">
                         <ContentControl.Resources>
-						    <DataTemplate x:Key="InviteToGroup">
-                                <views:InviteToGroupView DataContext="{Binding InviteToGroupVM}"/>
-                            </DataTemplate>
                             <DataTemplate x:Key="GroupInfo">
                                 <views:GroupInfoView DataContext="{Binding GroupInfoVM}"/>
-                            </DataTemplate>
-                            <DataTemplate x:Key="GroupPosts">
-                                <views:GroupPostsView DataContext="{Binding GroupPostsVM}"/>
                             </DataTemplate>
                             <DataTemplate x:Key="GroupJoinRequests">
                                 <views:GroupJoinRequestsView DataContext="{Binding GroupJoinRequestsVM}"/>
@@ -341,44 +646,20 @@
                             <DataTemplate x:Key="InviterHub">
                                 <views:InviterHubView DataContext="{Binding InviterHubVM}"/>
                             </DataTemplate>
-                            <DataTemplate x:Key="BadgeScanner">
-                                <views:BadgeScannerView DataContext="{Binding BadgeScannerVM}"/>
+                            <DataTemplate x:Key="GroupJoiner">
+                                <views:GroupJoinerView DataContext="{Binding GroupJoinerVM}"/>
                             </DataTemplate>
-                            <DataTemplate x:Key="UserSearch">
-                                <views:UserSearchView DataContext="{Binding UserSearchVM}"/>
+                            <DataTemplate x:Key="ReportHub">
+                                <views:ReportHubView DataContext="{Binding ReportHubVM}"/>
                             </DataTemplate>
-                            <DataTemplate x:Key="Members">
-                                <views:MembersListView DataContext="{Binding MembersListVM}"/>
+                            <DataTemplate x:Key="FriendSpam">
+                                <views:FriendSpamView DataContext="{Binding FriendSpamVM}"/>
                             </DataTemplate>
-                            <DataTemplate x:Key="Bans">
-                                <views:BansListView DataContext="{Binding BansListVM}"/>
+                            <DataTemplate x:Key="AvatarSync">
+                                <views:AvatarSyncView DataContext="{Binding AvatarSyncVM}"/>
                             </DataTemplate>
-                            <DataTemplate x:Key="MemberBackup">
-                                <views:MemberBackupView DataContext="{Binding MemberBackupVM}"/>
-                            </DataTemplate>
-                            <DataTemplate x:Key="AuditLogs">
-                                <views:AuditLogView DataContext="{Binding AuditLogVM}"/>
-                            </DataTemplate>
-                            <DataTemplate x:Key="CalendarEvents">
-                                <views:CalendarEventView DataContext="{Binding CalendarEventVM}"/>
-                            </DataTemplate>
-                            <DataTemplate x:Key="InstanceCreator">
-                                <views:InstanceCreatorView DataContext="{Binding InstanceCreatorVM}"/>
-                            </DataTemplate>
-                            <DataTemplate x:Key="Discord">
-                                <views:DiscordSettingsView DataContext="{Binding DiscordSettingsVM}"/>
-                            </DataTemplate>
-                            <DataTemplate x:Key="Security">
-                                <views:SecuritySettingsView DataContext="{Binding SecuritySettingsVM}"/>
-                            </DataTemplate>
-                            <DataTemplate x:Key="AutoCloser">
-                                <views:AutoCloserView DataContext="{Binding AutoCloserVM}"/>
-                            </DataTemplate>
-                            <DataTemplate x:Key="AppSettings">
-                                <views:AppSettingsView DataContext="{Binding AppSettingsVM}"/>
-                            </DataTemplate>
-                            <DataTemplate x:Key="KillSwitch">
-                                <views:KillSwitchView DataContext="{Binding KillSwitchVM}"/>
+                            <DataTemplate x:Key="AccountManagement">
+                                <views:AccountManagementView/>
                             </DataTemplate>
                         </ContentControl.Resources>
 
@@ -389,56 +670,26 @@
                                     <DataTrigger Binding="{Binding CurrentModule}" Value="GroupInfo">
                                         <Setter Property="ContentTemplate" Value="{StaticResource GroupInfo}"/>
                                     </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="GroupPosts">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource GroupPosts}"/>
-                                    </DataTrigger>
                                     <DataTrigger Binding="{Binding CurrentModule}" Value="GroupJoinRequests">
                                         <Setter Property="ContentTemplate" Value="{StaticResource GroupJoinRequests}"/>
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding CurrentModule}" Value="InviterHub">
                                         <Setter Property="ContentTemplate" Value="{StaticResource InviterHub}"/>
                                     </DataTrigger>
-									<DataTrigger Binding="{Binding CurrentModule}" Value="InviteToGroup">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource InviteToGroup}"/>
+                                    <DataTrigger Binding="{Binding CurrentModule}" Value="GroupJoiner">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource GroupJoiner}"/>
                                     </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="BadgeScanner">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource BadgeScanner}"/>
+                                    <DataTrigger Binding="{Binding CurrentModule}" Value="ReportHub">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource ReportHub}"/>
                                     </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="UserSearch">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource UserSearch}"/>
+                                    <DataTrigger Binding="{Binding CurrentModule}" Value="FriendSpam">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource FriendSpam}"/>
                                     </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="Members">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource Members}"/>
+                                    <DataTrigger Binding="{Binding CurrentModule}" Value="AvatarSync">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource AvatarSync}"/>
                                     </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="Bans">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource Bans}"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="MemberBackup">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource MemberBackup}"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="AuditLogs">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource AuditLogs}"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="CalendarEvents">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource CalendarEvents}"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="InstanceCreator">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource InstanceCreator}"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="Discord">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource Discord}"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="Security">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource Security}"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="AutoCloser">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource AutoCloser}"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="AppSettings">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource AppSettings}"/>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding CurrentModule}" Value="KillSwitch">
-                                        <Setter Property="ContentTemplate" Value="{StaticResource KillSwitch}"/>
+                                    <DataTrigger Binding="{Binding CurrentModule}" Value="AccountManagement">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource AccountManagement}"/>
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>

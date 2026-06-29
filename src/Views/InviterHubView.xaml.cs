@@ -8,4 +8,4 @@ public partial class InviterHubView : UserControl
     {
         InitializeComponent();
     }
-} 
+}

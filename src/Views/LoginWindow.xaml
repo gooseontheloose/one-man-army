@@ -2,37 +2,32 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
-        xmlns:vm="clr-namespace:VRCGroupTools.ViewModels"
-        Title="VRC Group Tools - Login" 
-        Height="580" Width="400"
+        Title="VRC Inviter - Login" 
+        Height="640" Width="400" MinHeight="520" MinWidth="380"
         WindowStartupLocation="CenterScreen"
-        ResizeMode="NoResize"
+        ResizeMode="CanResize"
         Background="#1E1E1E"
         WindowStyle="None"
         AllowsTransparency="True">
-    
-    <Window.DataContext>
-        <vm:LoginViewModel/>
-    </Window.DataContext>
-    
+
     <Border CornerRadius="10" Background="#1E1E1E" BorderBrush="#333" BorderThickness="1">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="40"/>
                 <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             
             <!-- Title Bar -->
             <Border Grid.Row="0" Background="#252526" CornerRadius="10,10,0,0" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                 <Grid>
-                    <TextBlock Text="VRC Group Tools" 
+                    <TextBlock Text="VRC Inviter" 
                                VerticalAlignment="Center" 
                                HorizontalAlignment="Left"
                                Margin="15,0,0,0"
                                Foreground="#CCCCCC"
                                FontWeight="SemiBold"/>
-                    <Button Content="✕" 
-                            HorizontalAlignment="Right"
+                    <Button HorizontalAlignment="Right"
                             VerticalAlignment="Center"
                             Margin="0,0,5,0"
                             Width="30" Height="30"
@@ -40,9 +35,8 @@
                             Background="Transparent"
                             BorderBrush="Transparent"
                             Foreground="White"
-                            FontSize="16"
-                            FontWeight="Bold"
                             Cursor="Hand">
+                        <materialDesign:PackIcon Kind="Close" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         <Button.Style>
                             <Style TargetType="Button">
                                 <Setter Property="Template">
@@ -68,12 +62,16 @@
                 </Grid>
             </Border>
             
-            <!-- Main Content -->
-            <Grid Grid.Row="1" Margin="30">
+            <!-- Main Content (scrollable — saved accounts + footer were overlapping before) -->
+            <ScrollViewer Grid.Row="1"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          Padding="30,20,30,10">
+                <Grid>
                 <!-- Login Form -->
                 <StackPanel Visibility="{Binding ShowTwoFactor, Converter={StaticResource InverseBoolToVisConverter}}">
                     <TextBlock Text="🎮" FontSize="48" HorizontalAlignment="Center" Margin="0,10,0,5"/>
-                    <TextBlock Text="VRChat Group Tools" Style="{StaticResource TitleStyle}" Margin="0,0,0,5"/>
+                    <TextBlock Text="VRC Inviter" Style="{StaticResource TitleStyle}" Margin="0,0,0,5"/>
                     <TextBlock Text="Login with your VRChat credentials" Style="{StaticResource SubtitleStyle}" Margin="0,0,0,30"/>
                     
                     <TextBlock Text="Username" Foreground="#AAA" Margin="0,0,0,5"/>
@@ -172,6 +170,63 @@
                                HorizontalAlignment="Center"
                                Margin="0,15,0,0"
                                TextWrapping="Wrap"/>
+
+                    <!-- Saved accounts -->
+                    <Border Margin="0,18,0,0" Padding="10" CornerRadius="6" Background="#252526" BorderBrush="#333" BorderThickness="1"
+                            Visibility="{Binding SavedAccounts.Count, Converter={StaticResource CountGreaterThanZeroToVisibilityConverter}}">
+                        <StackPanel>
+                            <TextBlock Text="Saved accounts" Foreground="#AAA" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                            <ItemsControl ItemsSource="{Binding SavedAccounts}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Margin="0,0,0,8" Padding="8" CornerRadius="4" Background="#1E1E1E" BorderBrush="#333" BorderThickness="1">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Foreground="White" FontWeight="SemiBold" TextWrapping="Wrap">
+                                                        <Run Text="{Binding DisplayName, Mode=OneWay}"/>
+                                                        <Run Text="  " />
+                                                        <Run Text="{Binding LoginUsername, Mode=OneWay}" Foreground="#888" FontWeight="Normal" FontSize="11"/>
+                                                    </TextBlock>
+                                                    <TextBlock Foreground="#666" FontSize="11" Margin="0,2,0,0">
+                                                        <Run Text="Last used: "/>
+                                                        <Run Text="{Binding LastUsedAtUtc, Mode=OneWay, StringFormat={}{0:g}}"/>
+                                                    </TextBlock>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Content="Switch"
+                                                            Command="{Binding DataContext.SwitchSavedAccountCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            CommandParameter="{Binding}"
+                                                            Style="{StaticResource MaterialDesignFlatButton}"
+                                                            Foreground="#7C4DFF"
+                                                            Padding="8,0"
+                                                            Margin="0,0,4,0"
+                                                            ToolTip="Sign in with this saved account"/>
+                                                    <Button Content="Remove"
+                                                            Command="{Binding DataContext.RemoveSavedAccountCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            CommandParameter="{Binding}"
+                                                            Style="{StaticResource MaterialDesignFlatButton}"
+                                                            Foreground="#FF5252"
+                                                            Padding="8,0"
+                                                            ToolTip="Remove saved session for this account"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Button Content="Clear all saved accounts"
+                                    Command="{Binding ClearSavedDataCommand}"
+                                    Margin="0,4,0,0"
+                                    Style="{StaticResource MaterialDesignFlatButton}"
+                                    Foreground="#888"
+                                    HorizontalAlignment="Right"
+                                    ToolTip="Remove every saved VRChat account from this device"/>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
                 
                 <!-- 2FA Form -->
@@ -219,31 +274,10 @@
                                Margin="0,15,0,20"
                                TextWrapping="Wrap"/>
                 </StackPanel>
-            </Grid>
+                </Grid>
+            </ScrollViewer>
             
-            <!-- Footer -->
-            <Border Grid.Row="1" VerticalAlignment="Bottom" Padding="10" Margin="0,0,0,10">
-                <TextBlock HorizontalAlignment="Center" FontSize="11">
-                    <Run Text="VRCGT By " Foreground="#666"/>
-                    <Hyperlink NavigateUri="https://vrchat.com/home/user/usr_a0a7676a-e6d2-4660-9a48-65074e872a29" 
-                               RequestNavigate="Hyperlink_RequestNavigate"
-                               Foreground="#7C4DFF">
-                        Pĩxęlㄔღ
-                    </Hyperlink>
-                    <Run Text=" - " Foreground="#666"/>
-                    <Hyperlink NavigateUri="https://github.com/Velvet-wings-studios/VRCGT" 
-                               RequestNavigate="Hyperlink_RequestNavigate"
-                               Foreground="#7C4DFF">
-                        GitHub
-                    </Hyperlink>
-                    <Run Text="-Fixed by " Foreground="#666"/>
-                    <Hyperlink NavigateUri="https://vrchat.com/home/user/usr_8ed12f82-595c-4586-9838-b2d9038f3dd7" 
-                               RequestNavigate="Hyperlink_RequestNavigate"
-                               Foreground="#7C4DFF">
-                        Raven
-                    </Hyperlink>
-                </TextBlock>
-            </Border>
+
         </Grid>
     </Border>
 </Window>

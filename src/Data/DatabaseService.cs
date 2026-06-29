@@ -2,11 +2,10 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Collections.Generic;
-using System.Linq;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 using VRCGroupTools.Data.Models;
-using System;
+using VRCGroupTools.Services;
 
 namespace VRCGroupTools.Data;
 
@@ -24,22 +23,19 @@ public interface IDatabaseService
     Task MarkLogAsSentToDiscordAsync(string auditLogId);
     Task MarkLogsAsSentToDiscordAsync(IEnumerable<string> auditLogIds);
 
-    // Pending Invites (used to infer invite acceptance on join)
-    
-Task UpsertPendingInviteAsync(
-    string groupId,
-    string? targetUserId,
-    string? targetName,
-    string? inviterId,
-    string? inviterName,
-    string inviteLogId,
-    DateTime invitedAtUtc);
-
-Task<(bool Found, DateTime? InvitedAtUtc, string? InviterId, string? InviterName)>
-    TryConsumePendingInviteAsync(string groupId, string? targetUserId, string? targetName);
-
-
-    Task<int> CleanupExpiredPendingInvitesAsync(DateTime cutoffUtc);
+    // Invite Attempts (separate DB for users already attempted)
+    Task SaveInviteAttemptAsync(string groupId, string userId, string? displayName, bool success, string? errorMessage = null);
+    Task SaveInviteAttemptsAsync(string groupId, IEnumerable<InviteAttemptRecord> attempts, Action<int, int>? progress = null);
+    Task AppendInviteTrackingAsync(
+        string groupId,
+        IEnumerable<InviteAttemptRecord> invitedUsers,
+        IEnumerable<InviteAttemptRecord> alreadyInGroupUsers);
+    Task<int> GetTotalInvitedMembersAsync(string groupId);
+    Task<bool> SaveGroupInviteSentAsync(string groupId, string userId, string? displayName, DateTime invitedAtUtc);
+    Task<HashSet<string>> GetInviteAttemptedUserIdsAsync(string groupId);
+    /// <summary>Returns true if InviteAttempts has this user flagged as already a group member (loaded via Load Members to DB).</summary>
+    Task<bool> IsUserAlreadyInGroupCacheAsync(string groupId, string userId);
+    Task<int> CleanupInviteAttemptsAsync(DateTime cutoffUtc);
 
     // Group Members
     Task<List<GroupMemberEntity>> GetGroupMembersAsync(string groupId);
@@ -67,6 +63,7 @@ Task<(bool Found, DateTime? InvitedAtUtc, string? InviterId, string? InviterName
 public class DatabaseService : IDatabaseService
 {
     private readonly string _appDataPath;
+    private readonly string _inviteAttemptsDirPath;
     private bool _initialized;
 
     public DatabaseService()
@@ -76,7 +73,9 @@ public class DatabaseService : IDatabaseService
             "VRCGroupTools"
         );
         Directory.CreateDirectory(_appDataPath);
-        Console.WriteLine($"[DATABASE] Data folder: {_appDataPath}");
+        _inviteAttemptsDirPath = Path.Combine(_appDataPath, "invite-attempts");
+        Directory.CreateDirectory(_inviteAttemptsDirPath);
+        LoggingService.Debug("DB", $"Data folder: {_appDataPath}");
     }
 
     public async Task InitializeAsync()
@@ -91,76 +90,134 @@ public class DatabaseService : IDatabaseService
             // Add missing columns for existing databases
             await MigrateSchemaAsync(context);
 
-            Console.WriteLine("[DATABASE] Database initialized successfully");
+            LoggingService.Success("DB", "Database initialized and schema is up to date");
             _initialized = true;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[DATABASE] Error initializing database: {ex.Message}");
+            LoggingService.Error("DB", ex, "Database initialization failed — the app may not function correctly");
             throw;
         }
     }
 
-
-    private async Task MigrateSchemaAsync(AppDbContext context)
-{
-    try
+    private string GetInviteAttemptsDbPath(string groupId)
     {
-        var connection = context.Database.GetDbConnection();
-        if (connection.State != System.Data.ConnectionState.Open)
-            await connection.OpenAsync();
-
-        // ---- AuditLogs schema check ----
-        using (var command = connection.CreateCommand())
+        var safeGroupId = groupId;
+        foreach (var ch in Path.GetInvalidFileNameChars())
         {
-            command.CommandText = "PRAGMA table_info(AuditLogs)";
-
-            var hasDiscordSentAt = false;
-            var hasInstanceId = false;
-            var hasWorldName = false;
-
-            using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-            {
-                var columnName = reader.GetString(1);
-                if (columnName == "DiscordSentAt") hasDiscordSentAt = true;
-                else if (columnName == "InstanceId") hasInstanceId = true;
-                else if (columnName == "WorldName") hasWorldName = true;
-            }
-
-            if (!hasDiscordSentAt)
-            {
-                using var alter = connection.CreateCommand();
-                alter.CommandText = "ALTER TABLE AuditLogs ADD COLUMN DiscordSentAt TEXT NULL";
-                await alter.ExecuteNonQueryAsync();
-            }
-
-            if (!hasInstanceId)
-            {
-                using var alter = connection.CreateCommand();
-                alter.CommandText = "ALTER TABLE AuditLogs ADD COLUMN InstanceId TEXT NULL";
-                await alter.ExecuteNonQueryAsync();
-            }
-
-            if (!hasWorldName)
-            {
-                using var alter = connection.CreateCommand();
-                alter.CommandText = "ALTER TABLE AuditLogs ADD COLUMN WorldName TEXT NULL";
-                await alter.ExecuteNonQueryAsync();
-            }
+            safeGroupId = safeGroupId.Replace(ch, '_');
         }
 
-        // ---- MemberBackups table ----
-        using (var tableCheck = connection.CreateCommand())
-        {
-            tableCheck.CommandText =
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='MemberBackups'";
-            var tableName = await tableCheck.ExecuteScalarAsync();
+        return Path.Combine(_inviteAttemptsDirPath, $"{safeGroupId}.db");
+    }
 
-            if (tableName == null)
+    private async Task EnsureInviteAttemptsDatabaseAsync(string groupId)
+    {
+        if (string.IsNullOrWhiteSpace(groupId))
+            return;
+
+        var dbPath = GetInviteAttemptsDbPath(groupId);
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+CREATE TABLE IF NOT EXISTS InviteAttempts (
+    UserId TEXT NOT NULL,
+    DisplayName TEXT,
+    FirstAttemptAtUtc TEXT NOT NULL,
+    LastAttemptAtUtc TEXT NOT NULL,
+    AttemptCount INTEGER NOT NULL DEFAULT 1,
+    LastSuccess INTEGER NOT NULL DEFAULT 0,
+    LastErrorMessage TEXT,
+    PRIMARY KEY (UserId)
+);
+CREATE INDEX IF NOT EXISTS IX_InviteAttempts_LastAttemptAtUtc
+    ON InviteAttempts(LastAttemptAtUtc);
+
+CREATE TABLE IF NOT EXISTS GroupMembers (
+    UserId TEXT NOT NULL,
+    DisplayName TEXT,
+    ThumbnailUrl TEXT,
+    RoleId TEXT,
+    RoleName TEXT,
+    HasBadge INTEGER NOT NULL DEFAULT 0,
+    LastUpdated TEXT NOT NULL,
+    PRIMARY KEY (UserId)
+);
+
+CREATE TABLE IF NOT EXISTS GroupInviteSent (
+    UserId TEXT NOT NULL,
+    DisplayName TEXT,
+    InvitedAt TEXT NOT NULL,
+    PRIMARY KEY (UserId)
+);
+CREATE INDEX IF NOT EXISTS IX_GroupInviteSent_InvitedAt
+    ON GroupInviteSent(InvitedAt);
+";
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+
+    private async Task MigrateSchemaAsync(AppDbContext context)
+    {
+        try
+        {
+            var connection = context.Database.GetDbConnection();
+            if (connection.State != System.Data.ConnectionState.Open)
+                await connection.OpenAsync();
+
+            // ---- AuditLogs schema check ----
+            using (var command = connection.CreateCommand())
             {
-                using var createTable = connection.CreateCommand();
-                createTable.CommandText = @"
+                command.CommandText = "PRAGMA table_info(AuditLogs)";
+
+                var hasDiscordSentAt = false;
+                var hasInstanceId = false;
+                var hasWorldName = false;
+
+                using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var columnName = reader.GetString(1);
+                    if (columnName == "DiscordSentAt") hasDiscordSentAt = true;
+                    else if (columnName == "InstanceId") hasInstanceId = true;
+                    else if (columnName == "WorldName") hasWorldName = true;
+                }
+
+                if (!hasDiscordSentAt)
+                {
+                    using var alter = connection.CreateCommand();
+                    alter.CommandText = "ALTER TABLE AuditLogs ADD COLUMN DiscordSentAt TEXT NULL";
+                    await alter.ExecuteNonQueryAsync();
+                }
+
+                if (!hasInstanceId)
+                {
+                    using var alter = connection.CreateCommand();
+                    alter.CommandText = "ALTER TABLE AuditLogs ADD COLUMN InstanceId TEXT NULL";
+                    await alter.ExecuteNonQueryAsync();
+                }
+
+                if (!hasWorldName)
+                {
+                    using var alter = connection.CreateCommand();
+                    alter.CommandText = "ALTER TABLE AuditLogs ADD COLUMN WorldName TEXT NULL";
+                    await alter.ExecuteNonQueryAsync();
+                }
+            }
+
+            // ---- MemberBackups table ----
+            using (var tableCheck = connection.CreateCommand())
+            {
+                tableCheck.CommandText =
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='MemberBackups'";
+                var tableName = await tableCheck.ExecuteScalarAsync();
+
+                if (tableName == null)
+                {
+                    using var createTable = connection.CreateCommand();
+                    createTable.CommandText = @"
 CREATE TABLE IF NOT EXISTS MemberBackups (
     Id INTEGER PRIMARY KEY AUTOINCREMENT,
     BackupId TEXT NOT NULL,
@@ -183,263 +240,116 @@ CREATE INDEX IF NOT EXISTS IX_MemberBackups_BackupId_UserId ON MemberBackups(Bac
 CREATE INDEX IF NOT EXISTS IX_MemberBackups_BackupCreatedAt ON MemberBackups(BackupCreatedAt);
 CREATE INDEX IF NOT EXISTS IX_MemberBackups_WasReInvited ON MemberBackups(WasReInvited);
 ";
-                await createTable.ExecuteNonQueryAsync();
+                    await createTable.ExecuteNonQueryAsync();
+                }
             }
-        }
 
-        // ---- PendingGroupInvites table ----
-        using (var pendingInviteTableCheck = connection.CreateCommand())
-        {
-            pendingInviteTableCheck.CommandText =
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='PendingGroupInvites'";
-            var pendingInviteTableName = await pendingInviteTableCheck.ExecuteScalarAsync();
-
-            if (pendingInviteTableName == null)
+            // ---- GroupInviteSent table ----
+            using (var groupInviteTableCheck = connection.CreateCommand())
             {
-                using var createPendingInvites = connection.CreateCommand();
-                createPendingInvites.CommandText = @"
-CREATE TABLE IF NOT EXISTS PendingGroupInvites (
+                groupInviteTableCheck.CommandText =
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='GroupInviteSent'";
+                var groupInviteTableName = await groupInviteTableCheck.ExecuteScalarAsync();
+
+                if (groupInviteTableName == null)
+                {
+                    using var createGroupInvite = connection.CreateCommand();
+                    createGroupInvite.CommandText = @"
+CREATE TABLE IF NOT EXISTS GroupInviteSent (
+    Id INTEGER PRIMARY KEY AUTOINCREMENT,
     GroupId TEXT NOT NULL,
-    TargetKey TEXT NOT NULL,
-    TargetUserId TEXT,
-    TargetName TEXT,
-    InviterId TEXT,
-    InviterName TEXT,
-    InviteLogId TEXT NOT NULL,
-    InvitedAtUtc TEXT NOT NULL,
-    UpdatedAtUtc TEXT NOT NULL,
-    PRIMARY KEY (GroupId, TargetKey)
+    UserId TEXT NOT NULL,
+    DisplayName TEXT,
+    InvitedAt TEXT NOT NULL
 );
 ";
-                await createPendingInvites.ExecuteNonQueryAsync();
+                    await createGroupInvite.ExecuteNonQueryAsync();
+                }
             }
-        }
 
-        // ---- Ensure inviter columns exist for older DBs ----
-        bool hasInviterId = false;
-        bool hasInviterName = false;
+            // ---- Ensure inviter columns exist for older DBs ----
+            bool hasInviterId = false;
+            bool hasInviterName = false;
 
-        using (var pendingColsCmd = connection.CreateCommand())
-        {
-            pendingColsCmd.CommandText = "PRAGMA table_info(PendingGroupInvites)";
-            using var reader = await pendingColsCmd.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
+            using (var pendingColsCmd = connection.CreateCommand())
             {
-                var col = reader.GetString(1);
-                if (col == "InviterId") hasInviterId = true;
-                if (col == "InviterName") hasInviterName = true;
+                pendingColsCmd.CommandText = "PRAGMA table_info(PendingGroupInvites)";
+                using var reader = await pendingColsCmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var col = reader.GetString(1);
+                    if (col == "InviterId") hasInviterId = true;
+                    if (col == "InviterName") hasInviterName = true;
+                }
             }
-        }
 
-        if (!hasInviterId)
+            if (!hasInviterId)
+            {
+                using var alter = connection.CreateCommand();
+                alter.CommandText = "ALTER TABLE PendingGroupInvites ADD COLUMN InviterId TEXT NULL";
+                await alter.ExecuteNonQueryAsync();
+            }
+
+            if (!hasInviterName)
+            {
+                using var alter = connection.CreateCommand();
+                alter.CommandText = "ALTER TABLE PendingGroupInvites ADD COLUMN InviterName TEXT NULL";
+                await alter.ExecuteNonQueryAsync();
+            }
+
+            // ---- Indexes ----
+            using (var idx1 = connection.CreateCommand())
+            {
+                idx1.CommandText =
+                    "CREATE INDEX IF NOT EXISTS IX_PendingGroupInvites_GroupId ON PendingGroupInvites(GroupId)";
+                await idx1.ExecuteNonQueryAsync();
+            }
+
+            using (var idx2 = connection.CreateCommand())
+            {
+                idx2.CommandText =
+                    "CREATE INDEX IF NOT EXISTS IX_PendingGroupInvites_InvitedAtUtc ON PendingGroupInvites(InvitedAtUtc)";
+                await idx2.ExecuteNonQueryAsync();
+            }
+
+            using (var idx3 = connection.CreateCommand())
+            {
+                idx3.CommandText =
+                    "CREATE UNIQUE INDEX IF NOT EXISTS IX_GroupInviteSent_GroupId_UserId ON GroupInviteSent(GroupId, UserId)";
+                await idx3.ExecuteNonQueryAsync();
+            }
+
+            using (var idx4 = connection.CreateCommand())
+            {
+                idx4.CommandText =
+                    "CREATE INDEX IF NOT EXISTS IX_GroupInviteSent_GroupId ON GroupInviteSent(GroupId)";
+                await idx4.ExecuteNonQueryAsync();
+            }
+
+            using (var idx5 = connection.CreateCommand())
+            {
+                idx5.CommandText =
+                    "CREATE INDEX IF NOT EXISTS IX_GroupInviteSent_UserId ON GroupInviteSent(UserId)";
+                await idx5.ExecuteNonQueryAsync();
+            }
+
+            using (var idx6 = connection.CreateCommand())
+            {
+                idx6.CommandText =
+                    "CREATE INDEX IF NOT EXISTS IX_GroupInviteSent_InvitedAt ON GroupInviteSent(InvitedAt)";
+                await idx6.ExecuteNonQueryAsync();
+            }
+
+            LoggingService.Success("DB", "Schema migration complete — all tables and indexes are in place");
+        }
+        catch (Exception ex)
         {
-            using var alter = connection.CreateCommand();
-            alter.CommandText = "ALTER TABLE PendingGroupInvites ADD COLUMN InviterId TEXT NULL";
-            await alter.ExecuteNonQueryAsync();
+            LoggingService.Error("DB", ex, "CRITICAL: Schema migration failed — database may be in an inconsistent state");
+            throw new InvalidOperationException(
+                "Failed to migrate database schema. Please check the error log.", ex);
         }
-
-        if (!hasInviterName)
-        {
-            using var alter = connection.CreateCommand();
-            alter.CommandText = "ALTER TABLE PendingGroupInvites ADD COLUMN InviterName TEXT NULL";
-            await alter.ExecuteNonQueryAsync();
-        }
-
-        // ---- Indexes ----
-        using (var idx1 = connection.CreateCommand())
-        {
-            idx1.CommandText =
-                "CREATE INDEX IF NOT EXISTS IX_PendingGroupInvites_GroupId ON PendingGroupInvites(GroupId)";
-            await idx1.ExecuteNonQueryAsync();
-        }
-
-        using (var idx2 = connection.CreateCommand())
-        {
-            idx2.CommandText =
-                "CREATE INDEX IF NOT EXISTS IX_PendingGroupInvites_InvitedAtUtc ON PendingGroupInvites(InvitedAtUtc)";
-            await idx2.ExecuteNonQueryAsync();
-        }
-
-        Console.WriteLine("[DATABASE] Schema migration complete");
     }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"[DATABASE] CRITICAL - Schema migration error: {ex.Message}");
-        Console.WriteLine($"[DATABASE] Stack trace: {ex.StackTrace}");
-        throw new InvalidOperationException(
-            "Failed to migrate database schema. Please check the error log.", ex);
-    }
-}
     #region Audit Logs
-    #region InviteHistory
-     
-    public async Task UpsertInviteHistoryAsync(
-        string groupId,
-        string inviteId,
-        string inviterId,
-        string? inviterName,
-        string targetUserId,
-        string? targetName,
-        DateTime sentAtUtc)
-    {
-        await InitializeAsync();
-
-        using var context = new AppDbContext();
-        var conn = context.Database.GetDbConnection();
-        if (conn.State != System.Data.ConnectionState.Open)
-            await conn.OpenAsync();
-
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-INSERT INTO InviteHistory
-    (InviteId, GroupId, InviterId, InviterName, TargetUserId, TargetName, SentAtUtc, Outcome, AcceptedAtUtc, UpdatedAtUtc)
-VALUES
-    ($inviteId, $groupId, $inviterId, $inviterName, $targetUserId, $targetName, $sentAtUtc, 'Pending', NULL, $nowUtc)
-ON CONFLICT(GroupId, InviteId) DO UPDATE SET
-    InviterId = excluded.InviterId,
-    InviterName = excluded.InviterName,
-    TargetUserId = excluded.TargetUserId,
-    TargetName = excluded.TargetName,
-    SentAtUtc = excluded.SentAtUtc,
-    UpdatedAtUtc = excluded.UpdatedAtUtc
-;";
-        var now = DateTime.UtcNow.ToString("o");
-
-        cmd.Parameters.Add(MakeParam(cmd, "$inviteId", inviteId));
-        cmd.Parameters.Add(MakeParam(cmd, "$groupId", groupId));
-        cmd.Parameters.Add(MakeParam(cmd, "$inviterId", inviterId));
-        cmd.Parameters.Add(MakeParam(cmd, "$inviterName", (object?)inviterName ?? DBNull.Value));
-        cmd.Parameters.Add(MakeParam(cmd, "$targetUserId", targetUserId));
-        cmd.Parameters.Add(MakeParam(cmd, "$targetName", (object?)targetName ?? DBNull.Value));
-        cmd.Parameters.Add(MakeParam(cmd, "$sentAtUtc", sentAtUtc.ToUniversalTime().ToString("o")));
-        cmd.Parameters.Add(MakeParam(cmd, "$nowUtc", now));
-
-        await cmd.ExecuteNonQueryAsync();
-    }
-
-    public async Task MarkInviteAcceptedAsync(string groupId, string targetUserId, DateTime acceptedAtUtc)
-    {
-        await InitializeAsync();
-
-        using var context = new AppDbContext();
-        var conn = context.Database.GetDbConnection();
-        if (conn.State != System.Data.ConnectionState.Open)
-            await conn.OpenAsync();
-
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-UPDATE InviteHistory
-SET Outcome='Accepted', AcceptedAtUtc=$acceptedAtUtc, UpdatedAtUtc=$nowUtc
-WHERE GroupId=$groupId AND TargetUserId=$targetUserId AND Outcome='Pending';
-";
-        cmd.Parameters.Add(MakeParam(cmd, "$groupId", groupId));
-        cmd.Parameters.Add(MakeParam(cmd, "$targetUserId", targetUserId));
-        cmd.Parameters.Add(MakeParam(cmd, "$acceptedAtUtc", acceptedAtUtc.ToUniversalTime().ToString("o")));
-        cmd.Parameters.Add(MakeParam(cmd, "$nowUtc", DateTime.UtcNow.ToString("o")));
-
-        await cmd.ExecuteNonQueryAsync();
-    }
-
-    public async Task<int> MarkExpiredInvitesAsync(DateTime cutoffUtc)
-    {
-        await InitializeAsync();
-
-        using var context = new AppDbContext();
-        var conn = context.Database.GetDbConnection();
-        if (conn.State != System.Data.ConnectionState.Open)
-            await conn.OpenAsync();
-
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-UPDATE InviteHistory
-SET Outcome='Expired', UpdatedAtUtc=$nowUtc
-WHERE Outcome='Pending' AND SentAtUtc < $cutoffUtc;
-";
-        cmd.Parameters.Add(MakeParam(cmd, "$cutoffUtc", cutoffUtc.ToUniversalTime().ToString("o")));
-        cmd.Parameters.Add(MakeParam(cmd, "$nowUtc", DateTime.UtcNow.ToString("o")));
-
-        return await cmd.ExecuteNonQueryAsync();
-    }
-
-    public async Task<List<InviteHistoryEntity>> GetPendingInvitesAsync(string groupId, int limit = 500)
-    {
-        await InitializeAsync();
-        using var context = new AppDbContext();
-        var conn = context.Database.GetDbConnection();
-        if (conn.State != System.Data.ConnectionState.Open)
-            await conn.OpenAsync();
-
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-SELECT InviteId, GroupId, InviterId, InviterName, TargetUserId, TargetName, SentAtUtc, Outcome, AcceptedAtUtc, UpdatedAtUtc
-FROM InviteHistory
-WHERE GroupId=$groupId AND Outcome='Pending'
-ORDER BY SentAtUtc DESC
-LIMIT $limit;
-";
-        cmd.Parameters.Add(MakeParam(cmd, "$groupId", groupId));
-        cmd.Parameters.Add(MakeParam(cmd, "$limit", limit));
-
-        return await ReadInviteHistoryAsync(cmd);
-    }
-
-    public async Task<List<InviteHistoryEntity>> GetInviteHistoryAsync(string groupId, int limit = 5000)
-    {
-        await InitializeAsync();
-        using var context = new AppDbContext();
-        var conn = context.Database.GetDbConnection();
-        if (conn.State != System.Data.ConnectionState.Open)
-            await conn.OpenAsync();
-
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-SELECT InviteId, GroupId, InviterId, InviterName, TargetUserId, TargetName, SentAtUtc, Outcome, AcceptedAtUtc, UpdatedAtUtc
-FROM InviteHistory
-WHERE GroupId=$groupId
-ORDER BY SentAtUtc DESC
-LIMIT $limit;
-";
-        cmd.Parameters.Add(MakeParam(cmd, "$groupId", groupId));
-        cmd.Parameters.Add(MakeParam(cmd, "$limit", limit));
-
-        return await ReadInviteHistoryAsync(cmd);
-    }
-
-    private static async Task<List<InviteHistoryEntity>> ReadInviteHistoryAsync(System.Data.Common.DbCommand cmd)
-    {
-        static DateTime ParseUtc(string? s)
-            => DateTimeOffset.TryParse(s, out var dto) ? dto.UtcDateTime : DateTime.UtcNow;
-
-        var list = new List<InviteHistoryEntity>();
-        using var r = await cmd.ExecuteReaderAsync();
-        while (await r.ReadAsync())
-        {
-            list.Add(new InviteHistoryEntity
-            {
-                InviteId = r.GetString(0),
-                GroupId = r.GetString(1),
-                InviterId = r.GetString(2),
-                InviterName = r.IsDBNull(3) ? null : r.GetString(3),
-                TargetUserId = r.GetString(4),
-                TargetName = r.IsDBNull(5) ? null : r.GetString(5),
-                SentAtUtc = ParseUtc(r.GetString(6)),
-                Outcome = r.GetString(7),
-                AcceptedAtUtc = r.IsDBNull(8) ? null : ParseUtc(r.GetString(8)),
-                UpdatedAtUtc = ParseUtc(r.GetString(9))
-            });
-        }
-        return list;
-    }
-
-    private static System.Data.Common.DbParameter MakeParam(System.Data.Common.DbCommand cmd, string name, object value)
-    {
-        var p = cmd.CreateParameter();
-        p.ParameterName = name;
-        p.Value = value;
-        return p;
-    }
-
-    #endregion
     public async Task<List<AuditLogEntity>> GetAuditLogsAsync(string groupId, int limit = 1000, int offset = 0)
     {
         using var context = new AppDbContext();
@@ -497,7 +407,7 @@ LIMIT $limit;
     {
         // Ensure database is initialized with latest schema
         await InitializeAsync();
-		
+
 
         using var context = new AppDbContext();
         var saved = 0;
@@ -519,7 +429,7 @@ LIMIT $limit;
         if (saved > 0)
         {
             await context.SaveChangesAsync();
-            Console.WriteLine($"[DATABASE] Saved {saved} new audit logs");
+            LoggingService.Success("DB", $"Saved {saved} new audit log(s) to the database");
         }
 
         return saved;
@@ -577,180 +487,273 @@ LIMIT $limit;
         if (logs.Any())
         {
             await context.SaveChangesAsync();
-            Console.WriteLine($"[DATABASE] Marked {logs.Count} logs as sent to Discord");
+            LoggingService.Debug("DB", $"Marked {logs.Count} audit log(s) as sent to Discord");
         }
     }
 
     #endregion
 
-    #region Pending Invites (Invite Accepted Inference)
+    #region Invite Attempts
 
-    private static string ComputeTargetKey(string? targetUserId, string? targetName)
-    {
-        if (!string.IsNullOrWhiteSpace(targetUserId))
-            return targetUserId.Trim();
-
-        var name = (targetName ?? "").Trim().ToLowerInvariant();
-        return "name:" + name;
-    }
-
-    public async Task UpsertPendingInviteAsync(
-    string groupId,
-    string? targetUserId,
-    string? targetName,
-    string? inviterId,
-    string? inviterName,
-    string inviteLogId,
-    DateTime invitedAtUtc)
-{
-    await InitializeAsync();
-
-    using var context = new AppDbContext();
-    var connection = context.Database.GetDbConnection();
-    if (connection.State != System.Data.ConnectionState.Open)
-        await connection.OpenAsync();
-
-    var targetKey = ComputeTargetKey(targetUserId, targetName);
-    var invitedAtStr = invitedAtUtc.ToUniversalTime().ToString("o");
-    var nowStr = DateTime.UtcNow.ToString("o");
-
-    using var cmd = connection.CreateCommand();
-    cmd.CommandText = @"
-INSERT INTO PendingGroupInvites
-    (GroupId, TargetKey, TargetUserId, TargetName, InviterId, InviterName, InviteLogId, InvitedAtUtc, UpdatedAtUtc)
-VALUES
-    ($groupId, $targetKey, $targetUserId, $targetName, $inviterId, $inviterName, $inviteLogId, $invitedAtUtc, $updatedAtUtc)
-ON CONFLICT(GroupId, TargetKey) DO UPDATE SET
-    TargetUserId = excluded.TargetUserId,
-    TargetName   = excluded.TargetName,
-    InviterId    = excluded.InviterId,
-    InviterName  = excluded.InviterName,
-    InviteLogId  = excluded.InviteLogId,
-    InvitedAtUtc = excluded.InvitedAtUtc,
-    UpdatedAtUtc = excluded.UpdatedAtUtc
-WHERE excluded.InvitedAtUtc >= PendingGroupInvites.InvitedAtUtc;
-";
-
-    var p1 = cmd.CreateParameter(); p1.ParameterName = "$groupId"; p1.Value = groupId;
-    var p2 = cmd.CreateParameter(); p2.ParameterName = "$targetKey"; p2.Value = targetKey;
-    var p3 = cmd.CreateParameter(); p3.ParameterName = "$targetUserId"; p3.Value = (object?)targetUserId ?? DBNull.Value;
-    var p4 = cmd.CreateParameter(); p4.ParameterName = "$targetName"; p4.Value = (object?)targetName ?? DBNull.Value;
-    var p5 = cmd.CreateParameter(); p5.ParameterName = "$inviterId"; p5.Value = (object?)inviterId ?? DBNull.Value;
-    var p6 = cmd.CreateParameter(); p6.ParameterName = "$inviterName"; p6.Value = (object?)inviterName ?? DBNull.Value;
-    var p7 = cmd.CreateParameter(); p7.ParameterName = "$inviteLogId"; p7.Value = inviteLogId;
-    var p8 = cmd.CreateParameter(); p8.ParameterName = "$invitedAtUtc"; p8.Value = invitedAtStr;
-    var p9 = cmd.CreateParameter(); p9.ParameterName = "$updatedAtUtc"; p9.Value = nowStr;
-
-    cmd.Parameters.Add(p1);
-    cmd.Parameters.Add(p2);
-    cmd.Parameters.Add(p3);
-    cmd.Parameters.Add(p4);
-    cmd.Parameters.Add(p5);
-    cmd.Parameters.Add(p6);
-    cmd.Parameters.Add(p7);
-    cmd.Parameters.Add(p8);
-    cmd.Parameters.Add(p9);
-
-    await cmd.ExecuteNonQueryAsync();
-}
-
-    public async Task<(bool Found, DateTime? InvitedAtUtc, string? InviterId, string? InviterName)>
-    TryConsumePendingInviteAsync(string groupId, string? targetUserId, string? targetName)
-{
-    await InitializeAsync();
-
-    using var context = new AppDbContext();
-    var connection = context.Database.GetDbConnection();
-    if (connection.State != System.Data.ConnectionState.Open)
-        await connection.OpenAsync();
-
-    var candidateKeys = new List<string>();
-    if (!string.IsNullOrWhiteSpace(targetUserId))
-        candidateKeys.Add(ComputeTargetKey(targetUserId, null));
-    if (!string.IsNullOrWhiteSpace(targetName))
-        candidateKeys.Add(ComputeTargetKey(null, targetName));
-
-    if (candidateKeys.Count == 0)
-        return (false, null, null, null);
-
-    using var tx = connection.BeginTransaction();
-
-    foreach (var key in candidateKeys.Distinct())
-    {
-        using var selectCmd = connection.CreateCommand();
-        selectCmd.Transaction = tx;
-        selectCmd.CommandText = @"
-SELECT InvitedAtUtc, InviterId, InviterName
-FROM PendingGroupInvites
-WHERE GroupId = $groupId AND TargetKey = $targetKey
-LIMIT 1;
-";
-        var s1 = selectCmd.CreateParameter(); s1.ParameterName = "$groupId"; s1.Value = groupId;
-        var s2 = selectCmd.CreateParameter(); s2.ParameterName = "$targetKey"; s2.Value = key;
-        selectCmd.Parameters.Add(s1);
-        selectCmd.Parameters.Add(s2);
-
-        using var reader = await selectCmd.ExecuteReaderAsync();
-        if (await reader.ReadAsync())
-        {
-            var invitedStr = reader.IsDBNull(0) ? "" : reader.GetString(0);
-            var inviterId = reader.IsDBNull(1) ? null : reader.GetString(1);
-            var inviterName = reader.IsDBNull(2) ? null : reader.GetString(2);
-
-            DateTime invitedUtc;
-            if (DateTimeOffset.TryParse(invitedStr, out var dto))
-                invitedUtc = dto.UtcDateTime;
-            else
-                invitedUtc = DateTime.UtcNow;
-
-            using var deleteCmd = connection.CreateCommand();
-            deleteCmd.Transaction = tx;
-            deleteCmd.CommandText = @"
-DELETE FROM PendingGroupInvites
-WHERE GroupId = $groupId AND TargetKey = $targetKey;
-";
-            var d1 = deleteCmd.CreateParameter(); d1.ParameterName = "$groupId"; d1.Value = groupId;
-            var d2 = deleteCmd.CreateParameter(); d2.ParameterName = "$targetKey"; d2.Value = key;
-            deleteCmd.Parameters.Add(d1);
-            deleteCmd.Parameters.Add(d2);
-
-            await deleteCmd.ExecuteNonQueryAsync();
-
-            tx.Commit();
-            return (true, invitedUtc, inviterId, inviterName);
-        }
-    }
-
-    tx.Commit();
-    return (false, null, null, null);
-}
-
-    public async Task<int> CleanupExpiredPendingInvitesAsync(DateTime cutoffUtc)
+    public async Task SaveInviteAttemptAsync(string groupId, string userId, string? displayName, bool success, string? errorMessage = null)
     {
         await InitializeAsync();
 
-        using var context = new AppDbContext();
-        var connection = context.Database.GetDbConnection();
-        if (connection.State != System.Data.ConnectionState.Open)
-            await connection.OpenAsync();
+        if (string.IsNullOrWhiteSpace(groupId) || string.IsNullOrWhiteSpace(userId))
+            return;
+
+        await EnsureInviteAttemptsDatabaseAsync(groupId);
+        var nowStr = DateTime.UtcNow.ToString("o");
+        var dbPath = GetInviteAttemptsDbPath(groupId);
+
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO InviteAttempts
+    (UserId, DisplayName, FirstAttemptAtUtc, LastAttemptAtUtc, AttemptCount, LastSuccess, LastErrorMessage)
+VALUES
+    ($userId, $displayName, $nowUtc, $nowUtc, 1, $lastSuccess, $lastErrorMessage)
+ON CONFLICT(UserId) DO UPDATE SET
+    DisplayName = COALESCE(excluded.DisplayName, InviteAttempts.DisplayName),
+    LastAttemptAtUtc = excluded.LastAttemptAtUtc,
+    AttemptCount = InviteAttempts.AttemptCount + 1,
+    LastSuccess = excluded.LastSuccess,
+    LastErrorMessage = excluded.LastErrorMessage;
+";
+        cmd.Parameters.AddWithValue("$userId", userId);
+        cmd.Parameters.AddWithValue("$displayName", (object?)displayName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$nowUtc", nowStr);
+        cmd.Parameters.AddWithValue("$lastSuccess", success ? 1 : 0);
+        cmd.Parameters.AddWithValue("$lastErrorMessage", (object?)errorMessage ?? DBNull.Value);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task SaveInviteAttemptsAsync(string groupId, IEnumerable<InviteAttemptRecord> attempts, Action<int, int>? progress = null)
+    {
+        await InitializeAsync();
+
+        if (string.IsNullOrWhiteSpace(groupId) || attempts == null)
+            return;
+
+        var list = attempts
+            .Where(a => a != null && !string.IsNullOrWhiteSpace(a.UserId))
+            .ToList();
+
+        if (list.Count == 0)
+            return;
+
+        await EnsureInviteAttemptsDatabaseAsync(groupId);
+        var dbPath = GetInviteAttemptsDbPath(groupId);
+
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+        await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync();
+
+        var total = list.Count;
+        var i = 0;
+
+        foreach (var attempt in list)
+        {
+            i++;
+            var nowStr = DateTime.UtcNow.ToString("o");
+            await using var cmd = connection.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+INSERT INTO InviteAttempts
+    (UserId, DisplayName, FirstAttemptAtUtc, LastAttemptAtUtc, AttemptCount, LastSuccess, LastErrorMessage)
+VALUES
+    ($userId, $displayName, $nowUtc, $nowUtc, 1, $lastSuccess, $lastErrorMessage)
+ON CONFLICT(UserId) DO UPDATE SET
+    DisplayName = COALESCE(excluded.DisplayName, InviteAttempts.DisplayName),
+    LastAttemptAtUtc = excluded.LastAttemptAtUtc,
+    AttemptCount = InviteAttempts.AttemptCount + 1,
+    LastSuccess = excluded.LastSuccess,
+    LastErrorMessage = excluded.LastErrorMessage;
+";
+            cmd.Parameters.AddWithValue("$userId", attempt.UserId);
+            cmd.Parameters.AddWithValue("$displayName", (object?)attempt.DisplayName ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$nowUtc", nowStr);
+            cmd.Parameters.AddWithValue("$lastSuccess", attempt.Success ? 1 : 0);
+            cmd.Parameters.AddWithValue("$lastErrorMessage", (object?)attempt.ErrorMessage ?? DBNull.Value);
+            await cmd.ExecuteNonQueryAsync();
+
+            if (progress != null && (i == 1 || i == total || i % 100 == 0))
+                progress(i, total);
+        }
+
+        await tx.CommitAsync();
+    }
+
+    public async Task AppendInviteTrackingAsync(
+        string groupId,
+        IEnumerable<InviteAttemptRecord> invitedUsers,
+        IEnumerable<InviteAttemptRecord> alreadyInGroupUsers)
+    {
+        var merged = new List<InviteAttemptRecord>();
+
+        if (invitedUsers != null)
+        {
+            merged.AddRange(invitedUsers
+                .Where(u => u != null && !string.IsNullOrWhiteSpace(u.UserId))
+                .Select(u => new InviteAttemptRecord
+                {
+                    UserId = u.UserId,
+                    DisplayName = u.DisplayName,
+                    Success = true,
+                    ErrorMessage = null
+                }));
+        }
+
+        if (alreadyInGroupUsers != null)
+        {
+            merged.AddRange(alreadyInGroupUsers
+                .Where(u => u != null && !string.IsNullOrWhiteSpace(u.UserId))
+                .Select(u => new InviteAttemptRecord
+                {
+                    UserId = u.UserId,
+                    DisplayName = u.DisplayName,
+                    Success = false,
+                    ErrorMessage = "Skipped: user already in group"
+                }));
+        }
+
+        await SaveInviteAttemptsAsync(groupId, merged);
+    }
+
+    public async Task<HashSet<string>> GetInviteAttemptedUserIdsAsync(string groupId)
+    {
+        await InitializeAsync();
+
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(groupId))
+            return result;
+
+        await EnsureInviteAttemptsDatabaseAsync(groupId);
+        var dbPath = GetInviteAttemptsDbPath(groupId);
+
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+SELECT UserId
+FROM InviteAttempts;
+";
+
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            if (!reader.IsDBNull(0))
+            {
+                var userId = reader.GetString(0);
+                if (!string.IsNullOrWhiteSpace(userId))
+                    result.Add(userId);
+            }
+        }
+
+        return result;
+    }
+
+    public async Task<bool> IsUserAlreadyInGroupCacheAsync(string groupId, string userId)
+    {
+        if (string.IsNullOrWhiteSpace(groupId) || string.IsNullOrWhiteSpace(userId))
+            return false;
+
+        await EnsureInviteAttemptsDatabaseAsync(groupId);
+        var dbPath = GetInviteAttemptsDbPath(groupId);
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+
+        // Check GroupMembers table (populated by SaveGroupMembersAsync / Load Members to DB)
+        await using var cmd1 = connection.CreateCommand();
+        cmd1.CommandText = "SELECT COUNT(1) FROM GroupMembers WHERE UserId = $userId;";
+        cmd1.Parameters.AddWithValue("$userId", userId);
+        if (Convert.ToInt32(await cmd1.ExecuteScalarAsync()) > 0) return true;
+
+        // Check InviteAttempts flagged as 'already in group'
+        await using var cmd2 = connection.CreateCommand();
+        cmd2.CommandText = @"
+SELECT COUNT(1) FROM InviteAttempts
+WHERE UserId = $userId
+  AND LastSuccess = 0
+  AND LastErrorMessage LIKE '%already in group%';
+";
+        cmd2.Parameters.AddWithValue("$userId", userId);
+        return Convert.ToInt32(await cmd2.ExecuteScalarAsync()) > 0;
+    }
+
+    public async Task<int> GetTotalInvitedMembersAsync(string groupId)
+    {
+        await InitializeAsync();
+
+        if (string.IsNullOrWhiteSpace(groupId))
+            return 0;
+
+        await EnsureInviteAttemptsDatabaseAsync(groupId);
+        var dbPath = GetInviteAttemptsDbPath(groupId);
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(1) FROM GroupInviteSent;";
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync());
+    }
+
+    public async Task<bool> SaveGroupInviteSentAsync(string groupId, string userId, string? displayName, DateTime invitedAtUtc)
+    {
+        await InitializeAsync();
+
+        if (string.IsNullOrWhiteSpace(groupId) || string.IsNullOrWhiteSpace(userId))
+            return false;
+
+        await EnsureInviteAttemptsDatabaseAsync(groupId);
+        var dbPath = GetInviteAttemptsDbPath(groupId);
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT OR IGNORE INTO GroupInviteSent (UserId, DisplayName, InvitedAt)
+VALUES ($userId, $displayName, $invitedAt);
+";
+        cmd.Parameters.AddWithValue("$userId", userId);
+        cmd.Parameters.AddWithValue("$displayName", (object?)displayName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$invitedAt", invitedAtUtc.ToString("o"));
+        var rows = await cmd.ExecuteNonQueryAsync();
+        return rows > 0;
+    }
+
+    public async Task<int> CleanupInviteAttemptsAsync(DateTime cutoffUtc)
+    {
+        await InitializeAsync();
 
         var cutoffStr = cutoffUtc.ToUniversalTime().ToString("o");
+        var totalAffected = 0;
 
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = @"
-DELETE FROM PendingGroupInvites
-WHERE InvitedAtUtc < $cutoffUtc;
+        if (!Directory.Exists(_inviteAttemptsDirPath))
+            return 0;
+
+        var dbFiles = Directory.GetFiles(_inviteAttemptsDirPath, "*.db");
+        foreach (var dbPath in dbFiles)
+        {
+            await using var connection = new SqliteConnection($"Data Source={dbPath}");
+            await connection.OpenAsync();
+
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = @"
+DELETE FROM InviteAttempts
+WHERE LastAttemptAtUtc < $cutoffUtc;
 ";
-        var p = cmd.CreateParameter();
-        p.ParameterName = "$cutoffUtc";
-        p.Value = cutoffStr;
-        cmd.Parameters.Add(p);
+            cmd.Parameters.AddWithValue("$cutoffUtc", cutoffStr);
 
-        var affected = await cmd.ExecuteNonQueryAsync();
-        if (affected > 0)
-            Console.WriteLine($"[DATABASE] Cleaned up {affected} expired PendingGroupInvites");
+            var affected = await cmd.ExecuteNonQueryAsync();
+            totalAffected += affected;
+        }
 
-        return affected;
+        if (totalAffected > 0)
+            LoggingService.Debug("DB", $"Cleaned up {totalAffected} expired InviteAttempts record(s)");
+
+        return totalAffected;
     }
 
     #endregion
@@ -759,72 +762,123 @@ WHERE InvitedAtUtc < $cutoffUtc;
 
     public async Task<List<GroupMemberEntity>> GetGroupMembersAsync(string groupId)
     {
-        using var context = new AppDbContext();
-        return await context.GroupMembers
-            .Where(m => m.GroupId == groupId)
-            .OrderBy(m => m.DisplayName)
-            .ToListAsync();
+        if (string.IsNullOrWhiteSpace(groupId)) return [];
+        await EnsureInviteAttemptsDatabaseAsync(groupId);
+        var dbPath = GetInviteAttemptsDbPath(groupId);
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT UserId, DisplayName, ThumbnailUrl, RoleId, RoleName, HasBadge, LastUpdated FROM GroupMembers ORDER BY DisplayName;";
+        var results = new List<GroupMemberEntity>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            results.Add(new GroupMemberEntity
+            {
+                GroupId = groupId,
+                UserId = reader.GetString(0),
+                DisplayName = reader.IsDBNull(1) ? null : reader.GetString(1),
+                ThumbnailUrl = reader.IsDBNull(2) ? null : reader.GetString(2),
+                RoleId = reader.IsDBNull(3) ? null : reader.GetString(3),
+                RoleName = reader.IsDBNull(4) ? null : reader.GetString(4),
+                HasBadge = reader.GetInt32(5) != 0,
+                LastUpdated = DateTime.Parse(reader.GetString(6))
+            });
+        }
+        return results;
     }
 
     public async Task<GroupMemberEntity?> GetGroupMemberAsync(string groupId, string userId)
     {
-        using var context = new AppDbContext();
-        return await context.GroupMembers
-            .FirstOrDefaultAsync(m => m.GroupId == groupId && m.UserId == userId);
+        if (string.IsNullOrWhiteSpace(groupId) || string.IsNullOrWhiteSpace(userId)) return null;
+        await EnsureInviteAttemptsDatabaseAsync(groupId);
+        var dbPath = GetInviteAttemptsDbPath(groupId);
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT UserId, DisplayName, ThumbnailUrl, RoleId, RoleName, HasBadge, LastUpdated FROM GroupMembers WHERE UserId = $userId;";
+        cmd.Parameters.AddWithValue("$userId", userId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        if (!await reader.ReadAsync()) return null;
+        return new GroupMemberEntity
+        {
+            GroupId = groupId,
+            UserId = reader.GetString(0),
+            DisplayName = reader.IsDBNull(1) ? null : reader.GetString(1),
+            ThumbnailUrl = reader.IsDBNull(2) ? null : reader.GetString(2),
+            RoleId = reader.IsDBNull(3) ? null : reader.GetString(3),
+            RoleName = reader.IsDBNull(4) ? null : reader.GetString(4),
+            HasBadge = reader.GetInt32(5) != 0,
+            LastUpdated = DateTime.Parse(reader.GetString(6))
+        };
     }
 
     public async Task SaveGroupMemberAsync(GroupMemberEntity member)
     {
-        using var context = new AppDbContext();
-
-        var existing = await context.GroupMembers
-            .FirstOrDefaultAsync(m => m.GroupId == member.GroupId && m.UserId == member.UserId);
-
-        if (existing != null)
-        {
-            // Update
-            existing.DisplayName = member.DisplayName;
-            existing.ThumbnailUrl = member.ThumbnailUrl;
-            existing.RoleId = member.RoleId;
-            existing.RoleName = member.RoleName;
-            existing.HasBadge = member.HasBadge;
-            existing.LastUpdated = DateTime.UtcNow;
-        }
-        else
-        {
-            member.LastUpdated = DateTime.UtcNow;
-            context.GroupMembers.Add(member);
-        }
-
-        await context.SaveChangesAsync();
+        if (string.IsNullOrWhiteSpace(member.GroupId) || string.IsNullOrWhiteSpace(member.UserId)) return;
+        await EnsureInviteAttemptsDatabaseAsync(member.GroupId);
+        var dbPath = GetInviteAttemptsDbPath(member.GroupId);
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO GroupMembers (UserId, DisplayName, ThumbnailUrl, RoleId, RoleName, HasBadge, LastUpdated)
+VALUES ($userId, $displayName, $thumbnailUrl, $roleId, $roleName, $hasBadge, $lastUpdated)
+ON CONFLICT(UserId) DO UPDATE SET
+    DisplayName = excluded.DisplayName,
+    ThumbnailUrl = excluded.ThumbnailUrl,
+    RoleId = excluded.RoleId,
+    RoleName = excluded.RoleName,
+    HasBadge = excluded.HasBadge,
+    LastUpdated = excluded.LastUpdated;
+";
+        cmd.Parameters.AddWithValue("$userId", member.UserId);
+        cmd.Parameters.AddWithValue("$displayName", (object?)member.DisplayName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$thumbnailUrl", (object?)member.ThumbnailUrl ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$roleId", (object?)member.RoleId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$roleName", (object?)member.RoleName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$hasBadge", member.HasBadge ? 1 : 0);
+        cmd.Parameters.AddWithValue("$lastUpdated", DateTime.UtcNow.ToString("o"));
+        await cmd.ExecuteNonQueryAsync();
     }
 
     public async Task SaveGroupMembersAsync(IEnumerable<GroupMemberEntity> members)
     {
-        using var context = new AppDbContext();
-
-        foreach (var member in members)
+        var list = members?.Where(m => m != null && !string.IsNullOrWhiteSpace(m.UserId)).ToList();
+        if (list == null || list.Count == 0) return;
+        // All must have same GroupId for per-group DB routing
+        var groupId = list[0].GroupId;
+        if (string.IsNullOrWhiteSpace(groupId)) return;
+        await EnsureInviteAttemptsDatabaseAsync(groupId);
+        var dbPath = GetInviteAttemptsDbPath(groupId);
+        await using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+        await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync();
+        foreach (var member in list)
         {
-            var existing = await context.GroupMembers
-                .FirstOrDefaultAsync(m => m.GroupId == member.GroupId && m.UserId == member.UserId);
-
-            if (existing != null)
-            {
-                existing.DisplayName = member.DisplayName;
-                existing.ThumbnailUrl = member.ThumbnailUrl;
-                existing.RoleId = member.RoleId;
-                existing.RoleName = member.RoleName;
-                existing.HasBadge = member.HasBadge;
-                existing.LastUpdated = DateTime.UtcNow;
-            }
-            else
-            {
-                member.LastUpdated = DateTime.UtcNow;
-                context.GroupMembers.Add(member);
-            }
+            await using var cmd = connection.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+INSERT INTO GroupMembers (UserId, DisplayName, ThumbnailUrl, RoleId, RoleName, HasBadge, LastUpdated)
+VALUES ($userId, $displayName, $thumbnailUrl, $roleId, $roleName, $hasBadge, $lastUpdated)
+ON CONFLICT(UserId) DO UPDATE SET
+    DisplayName = excluded.DisplayName,
+    ThumbnailUrl = excluded.ThumbnailUrl,
+    RoleId = excluded.RoleId,
+    RoleName = excluded.RoleName,
+    HasBadge = excluded.HasBadge,
+    LastUpdated = excluded.LastUpdated;
+";
+            cmd.Parameters.AddWithValue("$userId", member.UserId);
+            cmd.Parameters.AddWithValue("$displayName", (object?)member.DisplayName ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$thumbnailUrl", (object?)member.ThumbnailUrl ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$roleId", (object?)member.RoleId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$roleName", (object?)member.RoleName ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$hasBadge", member.HasBadge ? 1 : 0);
+            cmd.Parameters.AddWithValue("$lastUpdated", DateTime.UtcNow.ToString("o"));
+            await cmd.ExecuteNonQueryAsync();
         }
-
-        await context.SaveChangesAsync();
+        await tx.CommitAsync();
     }
 
     #endregion
@@ -895,7 +949,7 @@ WHERE InvitedAtUtc < $cutoffUtc;
         }
 
         await context.SaveChangesAsync();
-        Console.WriteLine($"[DATABASE] Saved secure data for key: {key}");
+        LoggingService.Debug("DB", $"Saved encrypted secure data for key: {key}");
     }
 
     public async Task<string?> GetSecureAsync(string key)
@@ -922,7 +976,7 @@ WHERE InvitedAtUtc < $cutoffUtc;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[DATABASE] Error decrypting secure data: {ex.Message}");
+            LoggingService.Error("DB", ex, $"Failed to decrypt secure data for key '{key}'");
             return null;
         }
     }
@@ -944,7 +998,7 @@ WHERE InvitedAtUtc < $cutoffUtc;
         using var context = new AppDbContext();
         context.CachedSessions.RemoveRange(context.CachedSessions);
         await context.SaveChangesAsync();
-        Console.WriteLine("[DATABASE] Cleared all secure data");
+        LoggingService.Info("DB", "All secure session data cleared from the database");
     }
 
     #endregion

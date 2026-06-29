@@ -4,37 +4,34 @@ using CommunityToolkit.Mvvm.Input;
 namespace VRCGroupTools.ViewModels;
 
 public partial class InviterHubViewModel : ObservableObject
-{ 
+{
     [ObservableProperty]
-    private string _selectedMode = "GroupInviter";
+    private string _selectedMode = "VrcxDumper";
 
     [ObservableProperty]
-    private InviteToGroupViewModel? _inviteToGroupVM;
+    private VrcxDumperViewModel? _vrcxDumperVM;
 
     [ObservableProperty]
-    private InstanceInviterViewModel? _instanceInviterVM;
+    private InviteFromFileViewModel? _inviteFromFileVM;
 
     [ObservableProperty]
-    private FriendInviterViewModel? _friendInviterVM;
+    private InviteConsoleViewModel? _inviteConsoleVM;
 
     [ObservableProperty]
-    private GameLogViewModel? _gameLogVM;
+    private ListCombinerViewModel? _listCombinerVM;
 
     public InviterHubViewModel(
-        InviteToGroupViewModel inviteToGroupVM,
-        InstanceInviterViewModel instanceInviterVM,
-        FriendInviterViewModel friendInviterVM,
-        GameLogViewModel gameLogVM)
+        VrcxDumperViewModel vrcxDumperVM,
+        InviteFromFileViewModel inviteFromFileVM,
+        InviteConsoleViewModel inviteConsoleVM,
+        ListCombinerViewModel listCombinerVM)
     {
-        InviteToGroupVM = inviteToGroupVM;
-        InstanceInviterVM = instanceInviterVM;
-        FriendInviterVM = friendInviterVM;
-        GameLogVM = gameLogVM;
+        VrcxDumperVM = vrcxDumperVM;
+        InviteFromFileVM = inviteFromFileVM;
+        InviteConsoleVM = inviteConsoleVM;
+        ListCombinerVM = listCombinerVM;
     }
 
     [RelayCommand]
-    private void SelectMode(string mode)
-    {
-        SelectedMode = mode;
-    }
+    private void SelectMode(string mode) => SelectedMode = mode;
 }

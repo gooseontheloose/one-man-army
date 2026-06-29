@@ -1,8 +1,5 @@
-using System;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Linq;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -12,17 +9,19 @@ using Timer = System.Timers.Timer;
 
 namespace VRCGroupTools.ViewModels;
 
-public partial class GroupJoinRequestsViewModel : ObservableObject
+public partial class GroupJoinRequestsViewModel(
+    IVRChatApiService apiService) : ObservableObject
 {
-    private readonly IVRChatApiService _apiService;
-    private readonly ISettingsService _settingsService;
+    private readonly IVRChatApiService _apiService = apiService;
     private Timer? _autoAcceptTimer;
 
-    [ObservableProperty]
-    private ObservableCollection<JoinRequestItemViewModel> _joinRequests = new();
+    public event Action? JoinRequestsRefreshed;
 
     [ObservableProperty]
-    private ObservableCollection<JoinRequestItemViewModel> _filteredJoinRequests = new();
+    private ObservableCollection<JoinRequestItemViewModel> _joinRequests = [];
+
+    [ObservableProperty]
+    private ObservableCollection<JoinRequestItemViewModel> _filteredJoinRequests = [];
 
     [ObservableProperty]
     private bool _isLoading;
@@ -48,14 +47,6 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
     [ObservableProperty]
     private int _autoAcceptIntervalSeconds = 30;
 
-    public GroupJoinRequestsViewModel(
-        IVRChatApiService apiService,
-        ISettingsService settingsService)
-    {
-        _apiService = apiService;
-        _settingsService = settingsService;
-    }
-
     partial void OnOnly18PlusChanged(bool value)
     {
         ApplyFilters();
@@ -77,6 +68,7 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
     private async Task RefreshAsync()
     {
         await LoadJoinRequestsAsync();
+        JoinRequestsRefreshed?.Invoke();
     }
 
     [RelayCommand]
@@ -88,7 +80,7 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
     private void StartMonitoring()
     {
         StatusMessage = "Monitoring started";
-        
+
         // Initial load
         _ = LoadJoinRequestsAsync();
 
@@ -101,7 +93,7 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
     private void StopMonitoring()
     {
         StatusMessage = "Monitoring stopped";
-        
+
         _autoAcceptTimer?.Stop();
         _autoAcceptTimer?.Dispose();
         _autoAcceptTimer = null;
@@ -117,13 +109,7 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
             IsLoading = true;
             StatusMessage = "Loading join requests...";
 
-            var groupId = _settingsService.CurrentGroupId;
-            
-            if (string.IsNullOrEmpty(groupId))
-            {
-                // Try fallback to Settings.GroupId
-                groupId = _settingsService.Settings.GroupId;
-            }
+            var groupId = _apiService.CurrentGroupId;
 
             if (string.IsNullOrEmpty(groupId))
             {
@@ -165,6 +151,7 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
         finally
         {
             IsLoading = false;
+            JoinRequestsRefreshed?.Invoke();
         }
     }
 
@@ -175,26 +162,26 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
 
         foreach (var req in requestsToEnrich)
         {
-            if (!IsMonitoring && !IsLoading) 
+            if (!IsMonitoring && !IsLoading)
             {
                 // Basic check effectively
             }
 
-            try 
+            try
             {
                 var user = await _apiService.GetUserAsync(req.Request.UserId);
                 if (user != null)
                 {
                     req.UpdatedUserDetails(user);
-                    
+
                     // Re-apply filters to update the view (e.g. for 18+ items popping in)
                     Application.Current.Dispatcher.Invoke(ApplyFilters);
                 }
-                
+
                 // Be gentle with the API
-                await Task.Delay(250); 
+                await Task.Delay(250);
             }
-            catch 
+            catch
             {
                 // Ignore errors during enrichment
             }
@@ -223,7 +210,7 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
     private async Task AutoAcceptPendingAsync()
     {
         var requestsToAccept = FilteredJoinRequests.Where(r => !r.IsProcessing).ToList();
-        
+
         if (requestsToAccept.Count == 0)
             return;
 
@@ -323,9 +310,9 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
             return;
         }
 
-        var result = MessageBox.Show($"Are you sure you want to reject {selectedRequests.Count} join request(s)?", 
+        var result = MessageBox.Show($"Are you sure you want to reject {selectedRequests.Count} join request(s)?",
             "Confirm Rejection", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        
+
         if (result != MessageBoxResult.Yes)
             return;
 
@@ -335,7 +322,7 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
             var successCount = 0;
             var failCount = 0;
 
-            var groupId = _settingsService.Settings.GroupId;
+            var groupId = _apiService.CurrentGroupId;
             if (string.IsNullOrEmpty(groupId))
             {
                 MessageBox.Show("No group configured.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -384,7 +371,7 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
 
     private async Task<bool> AcceptRequestAsync(JoinRequestItemViewModel requestVM)
     {
-        var groupId = _settingsService.Settings.GroupId;
+        var groupId = _apiService.CurrentGroupId;
         if (string.IsNullOrEmpty(groupId))
             return false;
 
@@ -392,7 +379,7 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
         requestVM.IsProcessing = true;
 
         var success = await _apiService.RespondToGroupJoinRequestAsync(groupId, requestVM.Request.UserId, "accept");
-        
+
         requestVM.IsProcessing = false;
         return success;
     }
@@ -405,9 +392,12 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
 
         try
         {
-            var vm = new UserProfileViewModel(userId, _apiService);
-            var window = new VRCGroupTools.Views.UserProfileWindow(vm);
-            window.Show();
+            var url = $"https://vrchat.com/home/user/{userId}";
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = url,
+                UseShellExecute = true
+            });
         }
         catch (Exception ex)
         {
@@ -416,9 +406,9 @@ public partial class GroupJoinRequestsViewModel : ObservableObject
     }
 }
 
-public partial class JoinRequestItemViewModel : ObservableObject
+public partial class JoinRequestItemViewModel(GroupJoinRequest request, GroupJoinRequestsViewModel? parent) : ObservableObject
 {
-    private readonly GroupJoinRequestsViewModel? _parent;
+    private readonly GroupJoinRequestsViewModel? _parent = parent;
 
     [ObservableProperty]
     private bool _isSelected;
@@ -429,18 +419,10 @@ public partial class JoinRequestItemViewModel : ObservableObject
     [ObservableProperty]
     private bool _isEnriched;
 
-    public GroupJoinRequest Request { get; }
+    public GroupJoinRequest Request { get; } = request;
 
     // Cache enriched user details
     private UserDetails? _cachedUser;
-
-    public JoinRequestItemViewModel(GroupJoinRequest request, GroupJoinRequestsViewModel? parent)
-    {
-        Request = request;
-        _parent = parent;
-        // If we already have tags from somewhere (cached), mark enriched? 
-        // No, assume not enriched unless _cachedUser is set or we explicitly flag it.
-    }
 
     partial void OnIsSelectedChanged(bool value)
     {
@@ -451,10 +433,10 @@ public partial class JoinRequestItemViewModel : ObservableObject
     {
         _cachedUser = user;
         IsEnriched = true;
-        
+
         Request.Tags = user.Tags;
         Request.IsAgeVerified = user.IsAgeVerified; // Sync
-        
+
         OnPropertyChanged(nameof(TrustLevel));
         OnPropertyChanged(nameof(TrustLevelBrush));
         OnPropertyChanged(nameof(Is18Plus));
