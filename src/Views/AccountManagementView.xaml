@@ -74,14 +74,62 @@
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
                 <TextBlock Grid.Row="0" Text="Saved Accounts" FontSize="16" FontWeight="SemiBold"
-                           Foreground="White" Margin="0,0,0,12"/>
+                           Foreground="White" Margin="0,0,0,10"/>
+
+                <!-- Bulk status change panel -->
+                <Border Grid.Row="1" Background="#1E1E1E" CornerRadius="6" Padding="12,10" Margin="0,0,0,12"
+                        Visibility="{Binding AccountCount, Converter={StaticResource ZeroToVisibilityConverter}, ConverterParameter=Inverse}">
+                    <StackPanel>
+                        <TextBlock Text="Set Status for All Accounts" FontSize="11" FontWeight="SemiBold"
+                                   Foreground="#888" Margin="0,0,0,8"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0"
+                                     Text="{Binding BulkStatusDescription, UpdateSourceTrigger=PropertyChanged}"
+                                     materialDesign:HintAssist.Hint="Status message (optional)…"
+                                     materialDesign:HintAssist.Foreground="#555"
+                                     Style="{StaticResource MaterialDesignOutlinedTextBox}"
+                                     FontSize="11" Foreground="White" Padding="6,2" Margin="0,0,10,0"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Command="{Binding BulkSetStatusCommand}" CommandParameter="join me"
+                                        Height="28" Padding="10,0" Margin="0,0,4,0"
+                                        Style="{StaticResource MaterialDesignRaisedButton}"
+                                        Background="#1565C0">
+                                    <TextBlock Text="join me" FontSize="11"/>
+                                </Button>
+                                <Button Command="{Binding BulkSetStatusCommand}" CommandParameter="active"
+                                        Height="28" Padding="10,0" Margin="0,0,4,0"
+                                        Style="{StaticResource MaterialDesignRaisedButton}"
+                                        Background="#2E7D32">
+                                    <TextBlock Text="active" FontSize="11"/>
+                                </Button>
+                                <Button Command="{Binding BulkSetStatusCommand}" CommandParameter="ask me"
+                                        Height="28" Padding="10,0" Margin="0,0,4,0"
+                                        Style="{StaticResource MaterialDesignRaisedButton}"
+                                        Background="#E65100">
+                                    <TextBlock Text="ask me" FontSize="11"/>
+                                </Button>
+                                <Button Command="{Binding BulkSetStatusCommand}" CommandParameter="busy"
+                                        Height="28" Padding="10,0"
+                                        Style="{StaticResource MaterialDesignRaisedButton}"
+                                        Background="#B71C1C">
+                                    <TextBlock Text="busy" FontSize="11"/>
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
 
                 <!-- Empty state -->
-                <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center"
+                <StackPanel Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center"
                             Visibility="{Binding AccountCount, Converter={StaticResource ZeroToVisibilityConverter}}">
                     <materialDesign:PackIcon Kind="AccountOff" Width="52" Height="52"
                                              Foreground="#444" HorizontalAlignment="Center" Margin="0,0,0,12"/>
@@ -92,7 +140,7 @@
                 </StackPanel>
 
                 <!-- Account cards -->
-                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
                               Visibility="{Binding AccountCount, Converter={StaticResource ZeroToVisibilityConverter}, ConverterParameter=Inverse}">
                     <ItemsControl ItemsSource="{Binding Accounts}">
                         <ItemsControl.ItemTemplate>
@@ -116,16 +164,14 @@
                                     </Border.Style>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="44"/>
+                                            <ColumnDefinition Width="46"/>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
 
-                                        <!-- Avatar circle -->
+                                        <!-- Col 0: Avatar circle -->
                                         <Border Grid.Column="0" Width="36" Height="36" CornerRadius="18"
-                                                VerticalAlignment="Center">
+                                                VerticalAlignment="Top" Margin="0,2,0,0">
                                             <Border.Style>
                                                 <Style TargetType="Border">
                                                     <Setter Property="Background" Value="#3A3A3A"/>
@@ -147,96 +193,292 @@
                                                        Text="{Binding DisplayName, Converter={StaticResource InitialsConverter}}"/>
                                         </Border>
 
-                                        <!-- Name, username, last used -->
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="10,0,10,0">
-                                            <TextBlock FontSize="14" FontWeight="SemiBold" Foreground="White">
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Setter Property="Text" Value="{Binding DisplayName}"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding DisplayName}" Value="{x:Null}">
-                                                                <Setter Property="Text" Value="(No display name)"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
-                                            <TextBlock Text="{Binding LoginUsername}" Foreground="#888"
-                                                       FontSize="12" Margin="0,2,0,0"/>
-                                            <TextBlock Foreground="#555" FontSize="11" Margin="0,2,0,0"
-                                                       Text="{Binding LastUsedAtUtc, StringFormat='Last used: yyyy-MM-dd HH:mm'}"/>
+                                        <!-- Col 1: account info -->
+                                        <StackPanel Grid.Column="1" Margin="10,0,16,0">
+
+                                            <!-- Row 1: name + trust rank + session + VRChat status badges -->
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock FontSize="14" FontWeight="SemiBold" Foreground="White"
+                                                           VerticalAlignment="Center">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Text" Value="{Binding DisplayName}"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding DisplayName}" Value="{x:Null}">
+                                                                    <Setter Property="Text" Value="(No display name)"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+
+                                                <!-- Trust rank badge -->
+                                                <Border CornerRadius="10" Padding="8,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="#3A3A3A"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding TrustRank}" Value="Trusted User">
+                                                                    <Setter Property="Background" Value="#BF360C"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding TrustRank}" Value="Known User">
+                                                                    <Setter Property="Background" Value="#6A1B9A"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding TrustRank}" Value="User">
+                                                                    <Setter Property="Background" Value="#0D47A1"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding TrustRank}" Value="New User">
+                                                                    <Setter Property="Background" Value="#1B5E20"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding TrustRank}" Value="Visitor">
+                                                                    <Setter Property="Background" Value="#37474F"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding TrustRank}" Foreground="White"
+                                                               FontSize="11" FontWeight="SemiBold"/>
+                                                </Border>
+
+                                                <!-- Session status badge -->
+                                                <Border CornerRadius="10" Padding="8,2" Margin="6,0,0,0" VerticalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="#333"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding SessionStatus}" Value="Ok">
+                                                                    <Setter Property="Background" Value="#1B5E20"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsManualAuth">
+                                                                    <Setter Property="Background" Value="#E65100"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsReLogin">
+                                                                    <Setter Property="Background" Value="#B71C1C"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="White">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Text" Value="Checking…"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding SessionStatus}" Value="Ok">
+                                                                        <Setter Property="Text" Value="Active"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsManualAuth">
+                                                                        <Setter Property="Text" Value="2FA Required"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsReLogin">
+                                                                        <Setter Property="Text" Value="Locked Out"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </Border>
+
+                                                <!-- VRChat status badge: join me=blue active=green ask me=orange busy=red offline=grey -->
+                                                <Border CornerRadius="10" Padding="8,2" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                        ToolTip="{Binding StatusDescription}">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="#424242"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding CurrentStatus}" Value="active">
+                                                                    <Setter Property="Background" Value="#2E7D32"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding CurrentStatus}" Value="join me">
+                                                                    <Setter Property="Background" Value="#1565C0"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding CurrentStatus}" Value="ask me">
+                                                                    <Setter Property="Background" Value="#E65100"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding CurrentStatus}" Value="busy">
+                                                                    <Setter Property="Background" Value="#B71C1C"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding CurrentStatus}" Foreground="White"
+                                                               FontSize="11" FontWeight="SemiBold"/>
+                                                </Border>
+                                            </StackPanel>
+
+                                            <!-- Status description (only when non-empty) -->
+                                            <TextBlock Text="{Binding StatusDescription}"
+                                                       FontSize="11" Foreground="#666" FontStyle="Italic"
+                                                       Margin="0,2,0,0"
+                                                       Visibility="{Binding StatusDescription, Converter={StaticResource EmptyStringToVisibilityConverter}}"/>
+
+                                            <!-- Login username + copy -->
+                                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                                <TextBox Text="{Binding LoginUsername, Mode=OneWay}"
+                                                         IsReadOnly="True" Background="Transparent" BorderThickness="0"
+                                                         Foreground="#888" FontSize="12" Padding="0"
+                                                         Cursor="IBeam" IsTabStop="False" Style="{x:Null}"
+                                                         VerticalAlignment="Center"/>
+                                                <Button Command="{Binding DataContext.CopyUsernameCommand,
+                                                                           RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Style="{StaticResource MaterialDesignIconButton}"
+                                                        Height="18" Width="18" Padding="0" Margin="4,0,0,0"
+                                                        ToolTip="Copy username">
+                                                    <materialDesign:PackIcon Kind="ContentCopy" Width="11" Height="11" Foreground="#555"/>
+                                                </Button>
+                                            </StackPanel>
+
+                                            <!-- User ID + copy + profile -->
+                                            <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                                                <TextBlock Text="{Binding UserId}" Foreground="#444" FontSize="10"
+                                                           FontFamily="Consolas" VerticalAlignment="Center"/>
+                                                <Button Command="{Binding DataContext.CopyUserIdCommand,
+                                                                           RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Style="{StaticResource MaterialDesignIconButton}"
+                                                        Height="18" Width="18" Padding="0" Margin="3,0,0,0"
+                                                        ToolTip="Copy user ID">
+                                                    <materialDesign:PackIcon Kind="ContentCopy" Width="11" Height="11" Foreground="#555"/>
+                                                </Button>
+                                                <Button Command="{Binding DataContext.OpenVrchatProfileCommand,
+                                                                           RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Style="{StaticResource MaterialDesignFlatButton}"
+                                                        Height="18" Padding="6,0" Margin="4,0,0,0"
+                                                        Foreground="#7C4DFF" FontSize="10">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <materialDesign:PackIcon Kind="OpenInNew" Width="10" Height="10"
+                                                                                 Margin="0,0,3,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="Profile" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
+
+                                            <!-- Last used (own line, fixed format — no spurious DateTime specifier expansion) -->
+                                            <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                                                <TextBlock Text="Last used " Foreground="#555" FontSize="11" VerticalAlignment="Center"/>
+                                                <TextBlock Foreground="#555" FontSize="11" VerticalAlignment="Center">
+                                                    <TextBlock.Text>
+                                                        <Binding Path="LastUsedAtUtc" StringFormat="{}{0:yyyy-MM-dd HH:mm}"/>
+                                                    </TextBlock.Text>
+                                                </TextBlock>
+                                            </StackPanel>
+
+                                            <!-- Auth token (hidden until refreshed; hidden by default, toggle + copy) -->
+                                            <StackPanel Orientation="Horizontal" Margin="0,3,0,0"
+                                                        Visibility="{Binding AuthToken, Converter={StaticResource EmptyStringToVisibilityConverter}}">
+                                                <TextBlock Text="Auth " Foreground="#555" FontSize="10" VerticalAlignment="Center"/>
+                                                <TextBlock Text="●●●●●●●●●●●●●●●●" FontSize="10" FontFamily="Consolas"
+                                                           Foreground="#444" VerticalAlignment="Center">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding ShowAuthToken}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <TextBlock Text="{Binding AuthToken}" FontSize="9" FontFamily="Consolas"
+                                                           Foreground="#7C4DFF" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" MaxWidth="200">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding ShowAuthToken}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <Button Command="{Binding DataContext.ToggleAuthTokenVisibilityCommand,
+                                                                           RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Style="{StaticResource MaterialDesignIconButton}"
+                                                        Height="16" Width="16" Padding="0" Margin="4,0,0,0"
+                                                        ToolTip="Show / hide auth token">
+                                                    <materialDesign:PackIcon Width="10" Height="10" Foreground="#555">
+                                                        <materialDesign:PackIcon.Style>
+                                                            <Style TargetType="materialDesign:PackIcon">
+                                                                <Setter Property="Kind" Value="Eye"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding ShowAuthToken}" Value="True">
+                                                                        <Setter Property="Kind" Value="EyeOff"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </materialDesign:PackIcon.Style>
+                                                    </materialDesign:PackIcon>
+                                                </Button>
+                                                <Button Command="{Binding DataContext.CopyAuthTokenCommand,
+                                                                           RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Style="{StaticResource MaterialDesignIconButton}"
+                                                        Height="16" Width="16" Padding="0" Margin="2,0,0,0"
+                                                        ToolTip="Copy auth token">
+                                                    <materialDesign:PackIcon Kind="ContentCopy" Width="10" Height="10" Foreground="#555"/>
+                                                </Button>
+                                            </StackPanel>
+
+                                            <!-- Email label (shortened to ~70% of column width) -->
+                                            <Grid Margin="0,6,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="7*"/>
+                                                    <ColumnDefinition Width="3*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox Grid.Column="0"
+                                                         Text="{Binding EmailLabel}"
+                                                         FontSize="11" Foreground="White"
+                                                         materialDesign:HintAssist.Hint="Email label…"
+                                                         materialDesign:HintAssist.Foreground="#555"
+                                                         Style="{StaticResource MaterialDesignOutlinedTextBox}"
+                                                         Padding="6,2"/>
+                                            </Grid>
+
+                                            <!-- Individual status buttons for this account -->
+                                            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                                <Button Command="{Binding DataContext.SetStatusJoinMeCommand,
+                                                                           RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Height="22" Padding="8,0" Margin="0,0,4,0"
+                                                        Style="{StaticResource MaterialDesignRaisedButton}"
+                                                        Background="#1565C0">
+                                                    <TextBlock Text="join me" FontSize="10"/>
+                                                </Button>
+                                                <Button Command="{Binding DataContext.SetStatusActiveCommand,
+                                                                           RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Height="22" Padding="8,0" Margin="0,0,4,0"
+                                                        Style="{StaticResource MaterialDesignRaisedButton}"
+                                                        Background="#2E7D32">
+                                                    <TextBlock Text="active" FontSize="10"/>
+                                                </Button>
+                                                <Button Command="{Binding DataContext.SetStatusAskMeCommand,
+                                                                           RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Height="22" Padding="8,0" Margin="0,0,4,0"
+                                                        Style="{StaticResource MaterialDesignRaisedButton}"
+                                                        Background="#E65100">
+                                                    <TextBlock Text="ask me" FontSize="10"/>
+                                                </Button>
+                                                <Button Command="{Binding DataContext.SetStatusBusyCommand,
+                                                                           RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Height="22" Padding="8,0"
+                                                        Style="{StaticResource MaterialDesignRaisedButton}"
+                                                        Background="#B71C1C">
+                                                    <TextBlock Text="busy" FontSize="10"/>
+                                                </Button>
+                                            </StackPanel>
+
                                         </StackPanel>
 
-                                        <!-- Trust rank badge -->
-                                        <Border Grid.Column="2" CornerRadius="10" Padding="10,3"
-                                                VerticalAlignment="Center" Margin="0,0,8,0">
-                                            <Border.Style>
-                                                <Style TargetType="Border">
-                                                    <Setter Property="Background" Value="#3A3A3A"/>
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding TrustRank}" Value="Trusted User">
-                                                            <Setter Property="Background" Value="#BF360C"/>
-                                                        </DataTrigger>
-                                                        <DataTrigger Binding="{Binding TrustRank}" Value="Known User">
-                                                            <Setter Property="Background" Value="#6A1B9A"/>
-                                                        </DataTrigger>
-                                                        <DataTrigger Binding="{Binding TrustRank}" Value="User">
-                                                            <Setter Property="Background" Value="#0D47A1"/>
-                                                        </DataTrigger>
-                                                        <DataTrigger Binding="{Binding TrustRank}" Value="New User">
-                                                            <Setter Property="Background" Value="#1B5E20"/>
-                                                        </DataTrigger>
-                                                        <DataTrigger Binding="{Binding TrustRank}" Value="Visitor">
-                                                            <Setter Property="Background" Value="#37474F"/>
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </Border.Style>
-                                            <TextBlock Text="{Binding TrustRank}" Foreground="White"
-                                                       FontSize="11" FontWeight="SemiBold"/>
-                                        </Border>
-
-                                        <!-- Session status badge -->
-                                        <Border Grid.Column="3" CornerRadius="10" Padding="10,3"
-                                                VerticalAlignment="Center" Margin="0,0,8,0">
-                                            <Border.Style>
-                                                <Style TargetType="Border">
-                                                    <Setter Property="Background" Value="#333"/>
-                                                    <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding SessionStatus}" Value="Ok">
-                                                            <Setter Property="Background" Value="#1B5E20"/>
-                                                        </DataTrigger>
-                                                        <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsManualAuth">
-                                                            <Setter Property="Background" Value="#E65100"/>
-                                                        </DataTrigger>
-                                                        <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsReLogin">
-                                                            <Setter Property="Background" Value="#B71C1C"/>
-                                                        </DataTrigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </Border.Style>
-                                            <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="White">
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Setter Property="Text" Value="Unknown"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding SessionStatus}" Value="Ok">
-                                                                <Setter Property="Text" Value="Active"/>
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsManualAuth">
-                                                                <Setter Property="Text" Value="2FA Required"/>
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsReLogin">
-                                                                <Setter Property="Text" Value="Locked Out"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
-                                        </Border>
-
-                                        <!-- Launch VRChat button -->
-                                        <StackPanel Grid.Column="4" VerticalAlignment="Center">
+                                        <!-- Col 2: action buttons -->
+                                        <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right">
                                             <Button Command="{Binding DataContext.LaunchVRChatCommand,
                                                                        RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                     CommandParameter="{Binding}"
@@ -247,7 +489,39 @@
                                             </Button>
                                             <TextBlock Text="{Binding ProfileSlotLabel}"
                                                        HorizontalAlignment="Center"
-                                                       Foreground="#666" FontSize="10" Margin="0,3,0,0"/>
+                                                       Foreground="#666" FontSize="10" Margin="0,2,0,0"/>
+
+                                            <!-- Redo 2FA — visible only when NeedsManualAuth -->
+                                            <Button Command="{Binding DataContext.ReAuthAccountCommand,
+                                                                       RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}"
+                                                    Height="28" Padding="10,0" Margin="0,6,0,0"
+                                                    HorizontalAlignment="Center"
+                                                    ToolTip="Re-authenticate to fix expired 2FA">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
+                                                        <Setter Property="Background" Value="#E65100"/>
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding SessionStatus}" Value="NeedsManualAuth">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                                <TextBlock Text="Redo 2FA" FontSize="11" FontWeight="SemiBold"/>
+                                            </Button>
+
+                                            <Button Command="{Binding DataContext.RemoveAccountCommand,
+                                                                       RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"
+                                                    Style="{StaticResource MaterialDesignIconButton}"
+                                                    Height="30" Width="30" Padding="0" Margin="0,6,0,0"
+                                                    HorizontalAlignment="Center"
+                                                    ToolTip="Remove account"
+                                                    Foreground="#B71C1C">
+                                                <materialDesign:PackIcon Kind="Delete" Width="16" Height="16"/>
+                                            </Button>
                                         </StackPanel>
 
                                     </Grid>

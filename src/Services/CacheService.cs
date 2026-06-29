@@ -144,6 +144,18 @@ public class SavedVrChatAccount : System.ComponentModel.INotifyPropertyChanged
     public DateTime LastUsedAtUtc { get; set; }
     public bool HasRememberedCredentials { get; set; }
 
+    private string _emailLabel = string.Empty;
+    public string EmailLabel
+    {
+        get => _emailLabel;
+        set
+        {
+            if (_emailLabel == value) return;
+            _emailLabel = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(EmailLabel)));
+        }
+    }
+
     /// <summary>VRChat --profile=N slot (0-9). Null means not yet assigned.</summary>
     public int? VrchatProfileSlot { get; set; }
 
@@ -188,9 +200,9 @@ public class SavedVrChatAccount : System.ComponentModel.INotifyPropertyChanged
         }
     }
 
+    public DateTime? LastRefreshedAtUtc { get; set; }
+
     private string _trustRank = "Unknown";
-    /// <summary>Runtime-only VRChat trust rank — not persisted.</summary>
-    [System.Text.Json.Serialization.JsonIgnore]
     public string TrustRank
     {
         get => _trustRank;
@@ -199,6 +211,58 @@ public class SavedVrChatAccount : System.ComponentModel.INotifyPropertyChanged
             if (_trustRank == value) return;
             _trustRank = value;
             PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(TrustRank)));
+        }
+    }
+
+    private string _currentStatus = "offline";
+    public string CurrentStatus
+    {
+        get => _currentStatus;
+        set
+        {
+            if (_currentStatus == value) return;
+            _currentStatus = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CurrentStatus)));
+        }
+    }
+
+    private string _statusDescription = "";
+    public string StatusDescription
+    {
+        get => _statusDescription;
+        set
+        {
+            if (_statusDescription == value) return;
+            _statusDescription = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StatusDescription)));
+        }
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    private string? _authToken;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? AuthToken
+    {
+        get => _authToken;
+        set
+        {
+            if (_authToken == value) return;
+            _authToken = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(AuthToken)));
+        }
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    private bool _showAuthToken;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ShowAuthToken
+    {
+        get => _showAuthToken;
+        set
+        {
+            if (_showAuthToken == value) return;
+            _showAuthToken = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShowAuthToken)));
         }
     }
 

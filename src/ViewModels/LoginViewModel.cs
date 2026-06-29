@@ -500,8 +500,13 @@ public partial class LoginViewModel : ObservableObject
             var stored = reg.Accounts.FirstOrDefault(a => a.UserId == uiAccount.UserId);
             if (stored != null)
             {
-                stored.IsPausedForInviting = uiAccount.IsPausedForInviting;
-                stored.VrchatProfileSlot   = uiAccount.VrchatProfileSlot;
+                stored.IsPausedForInviting  = uiAccount.IsPausedForInviting;
+                stored.VrchatProfileSlot    = uiAccount.VrchatProfileSlot;
+                stored.EmailLabel           = uiAccount.EmailLabel;
+                stored.TrustRank            = uiAccount.TrustRank;
+                stored.LastRefreshedAtUtc   = uiAccount.LastRefreshedAtUtc;
+                stored.CurrentStatus        = uiAccount.CurrentStatus;
+                stored.StatusDescription    = uiAccount.StatusDescription;
             }
         }
         await SaveRegistryAsync(reg);
