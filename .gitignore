@@ -133,3 +133,6 @@ vrcgt/x64/Debug/.NETFramework,Version=v4.7.2.AssemblyAttributes.cpp
 # Knowledge graph (generated artifact)
 graphify-out/
 src/graphify-out/
+
+# GitHub Actions (requires workflow OAuth scope to push)
+.github/workflows/
