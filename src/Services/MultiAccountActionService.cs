@@ -233,7 +233,8 @@ public sealed class MultiAccountActionService : IDisposable
     // ── Moderation Reports ──────────────────────────────────────────────────
 
     /// <summary>
-    /// Every account slot submits POST /moderationReports with the provided payload.
+    /// Every account slot submits POST /moderationReports with a random 2-10 second
+    /// stagger between each submission to avoid simultaneous hits.
     /// </summary>
     public async Task<List<AccountActionResult>> SubmitReportAllAsync(
         ModerationReportRequest request, IProgress<string>? progress = null)
@@ -247,22 +248,35 @@ public sealed class MultiAccountActionService : IDisposable
             description = request.Description
         });
 
-        var tasks = _slots.Select(slot => Task.Run(async () =>
+        var rng = new Random();
+        var results = new List<AccountActionResult>();
+
+        for (int i = 0; i < _slots.Count; i++)
         {
+            var slot = _slots[i];
+
+            if (i > 0)
+            {
+                var delayMs = rng.Next(2000, 10001);
+                progress?.Report($"[{i}/{_slots.Count}] Waiting {delayMs / 1000.0:F1}s before next account…");
+                await Task.Delay(delayMs);
+            }
+
             if (slot.IsVisitor)
             {
-                return new AccountActionResult
+                results.Add(new AccountActionResult
                 {
                     AccountName = slot.Label,
                     Success = false,
                     StatusMessage = "Skipped — Visitor rank cannot submit reports"
-                };
+                });
+                continue;
             }
 
             await slot.Semaphore.WaitAsync();
             try
             {
-                progress?.Report($"[{slot.Label}] Submitting report…");
+                progress?.Report($"[{i + 1}/{_slots.Count}] Submitting report from {slot.Label}…");
                 var body = new StringContent(payload, Encoding.UTF8, "application/json");
                 var resp = await slot.Client.PostAsync($"moderationReports?apiKey={ApiKey}", body);
                 var raw = await resp.Content.ReadAsStringAsync();
@@ -270,29 +284,31 @@ public sealed class MultiAccountActionService : IDisposable
                 if (resp.IsSuccessStatusCode)
                 {
                     LoggingService.Info("MULTI-ACTION", $"[{slot.Label}] Report submitted ✓");
-                    return new AccountActionResult { AccountName = slot.Label, Success = true, StatusMessage = "Report submitted ✓" };
+                    results.Add(new AccountActionResult { AccountName = slot.Label, Success = true, StatusMessage = "Report submitted ✓" });
                 }
-
-                var msg = ExtractErrorMessage(raw);
-                LoggingService.Warn("MULTI-ACTION", $"[{slot.Label}] Report failed ({(int)resp.StatusCode}): {msg}");
-                return new AccountActionResult
+                else
                 {
-                    AccountName = slot.Label,
-                    Success = false,
-                    StatusMessage = $"Failed ({(int)resp.StatusCode}): {msg}"
-                };
+                    var msg = ExtractErrorMessage(raw);
+                    LoggingService.Warn("MULTI-ACTION", $"[{slot.Label}] Report failed ({(int)resp.StatusCode}): {msg}");
+                    results.Add(new AccountActionResult
+                    {
+                        AccountName = slot.Label,
+                        Success = false,
+                        StatusMessage = $"Failed ({(int)resp.StatusCode}): {msg}"
+                    });
+                }
             }
             catch (Exception ex)
             {
-                return new AccountActionResult { AccountName = slot.Label, Success = false, StatusMessage = $"Error: {ex.Message}" };
+                results.Add(new AccountActionResult { AccountName = slot.Label, Success = false, StatusMessage = $"Error: {ex.Message}" });
             }
             finally
             {
                 slot.Semaphore.Release();
             }
-        })).ToList();
+        }
 
-        return [.. await Task.WhenAll(tasks)];
+        return results;
     }
 
     // ── Friend Requests ─────────────────────────────────────────────────────
