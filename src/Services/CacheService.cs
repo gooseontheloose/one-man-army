@@ -144,6 +144,12 @@ public class SavedVrChatAccount : System.ComponentModel.INotifyPropertyChanged
     public DateTime LastUsedAtUtc { get; set; }
     public bool HasRememberedCredentials { get; set; }
 
+    /// <summary>VRChat --profile=N slot (0-9). Null means not yet assigned.</summary>
+    public int? VrchatProfileSlot { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ProfileSlotLabel => VrchatProfileSlot.HasValue ? $"Profile {VrchatProfileSlot}" : "";
+
     /// <summary>When true, this account is excluded from burst inviting until resumed.</summary>
     private bool _isPausedForInviting;
     public bool IsPausedForInviting

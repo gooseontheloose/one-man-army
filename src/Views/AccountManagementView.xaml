@@ -120,6 +120,7 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
 
                                         <!-- Avatar circle -->
@@ -197,7 +198,7 @@
 
                                         <!-- Session status badge -->
                                         <Border Grid.Column="3" CornerRadius="10" Padding="10,3"
-                                                VerticalAlignment="Center">
+                                                VerticalAlignment="Center" Margin="0,0,8,0">
                                             <Border.Style>
                                                 <Style TargetType="Border">
                                                     <Setter Property="Background" Value="#333"/>
@@ -233,6 +234,21 @@
                                                 </TextBlock.Style>
                                             </TextBlock>
                                         </Border>
+
+                                        <!-- Launch VRChat button -->
+                                        <StackPanel Grid.Column="4" VerticalAlignment="Center">
+                                            <Button Command="{Binding DataContext.LaunchVRChatCommand,
+                                                                       RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"
+                                                    Height="30" Padding="12,0"
+                                                    Style="{StaticResource MaterialDesignRaisedButton}"
+                                                    Background="#7C4DFF">
+                                                <TextBlock Text="Launch VRChat" FontSize="11" FontWeight="SemiBold"/>
+                                            </Button>
+                                            <TextBlock Text="{Binding ProfileSlotLabel}"
+                                                       HorizontalAlignment="Center"
+                                                       Foreground="#666" FontSize="10" Margin="0,3,0,0"/>
+                                        </StackPanel>
 
                                     </Grid>
                                 </Border>

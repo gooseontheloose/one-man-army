@@ -499,7 +499,10 @@ public partial class LoginViewModel : ObservableObject
         {
             var stored = reg.Accounts.FirstOrDefault(a => a.UserId == uiAccount.UserId);
             if (stored != null)
+            {
                 stored.IsPausedForInviting = uiAccount.IsPausedForInviting;
+                stored.VrchatProfileSlot   = uiAccount.VrchatProfileSlot;
+            }
         }
         await SaveRegistryAsync(reg);
     }

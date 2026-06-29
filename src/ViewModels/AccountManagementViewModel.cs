@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Net.Http;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -17,6 +18,8 @@ public partial class AccountManagementViewModel : ObservableObject
     [ObservableProperty] private bool _isRefreshingAll;
     [ObservableProperty] private int _accountCount;
 
+    private string? _vrChatLaunchExe;
+
     public ObservableCollection<SavedVrChatAccount> Accounts { get; } = [];
 
     public AccountManagementViewModel(LoginViewModel loginVM, ICacheService cacheService)
@@ -24,13 +27,42 @@ public partial class AccountManagementViewModel : ObservableObject
         _loginVM = loginVM;
         _cacheService = cacheService;
         _loginVM.SavedAccounts.CollectionChanged += (_, _) => LoadAccounts();
+        LoadAccounts();
     }
 
-    public void LoadAccounts()
+    public async void LoadAccounts()
     {
         Accounts.Clear();
+
+        // Auto-assign profile slots (0-9) to any account that doesn't have one yet
+        var usedSlots = new HashSet<int>(_loginVM.SavedAccounts
+            .Where(a => a.VrchatProfileSlot.HasValue)
+            .Select(a => a.VrchatProfileSlot!.Value));
+
+        bool slotAssigned = false;
         foreach (var a in _loginVM.SavedAccounts)
+        {
+            if (!a.VrchatProfileSlot.HasValue)
+            {
+                for (int s = 0; s <= 9; s++)
+                {
+                    if (usedSlots.Add(s))
+                    {
+                        a.VrchatProfileSlot = s;
+                        slotAssigned = true;
+                        break;
+                    }
+                }
+            }
             Accounts.Add(a);
+        }
+
+        if (slotAssigned)
+        {
+            try { await _loginVM.PersistAccountRegistryAsync(); }
+            catch (Exception ex) { LoggingService.Warn("ACCOUNT-MGMT", $"Failed to persist profile slots: {ex.Message}"); }
+        }
+
         AccountCount = Accounts.Count;
         StatusMessage = Accounts.Count > 0
             ? $"{Accounts.Count} saved account(s) — click Refresh All to check session status"
@@ -116,6 +148,64 @@ public partial class AccountManagementViewModel : ObservableObject
             account.SessionStatus = AccountSessionStatus.NeedsManualAuth;
             account.TrustRank = "Unknown";
         }
+    }
+
+    [RelayCommand]
+    private void LaunchVRChat(SavedVrChatAccount? account)
+    {
+        if (account == null) return;
+
+        _vrChatLaunchExe ??= FindVrChatLaunchExe();
+        if (_vrChatLaunchExe == null)
+        {
+            StatusMessage = "launch.exe not found — is VRChat installed via Steam?";
+            return;
+        }
+
+        if (!account.VrchatProfileSlot.HasValue)
+        {
+            StatusMessage = "No profile slot assigned — navigate away and back to trigger assignment";
+            return;
+        }
+
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_vrChatLaunchExe)
+            {
+                Arguments = $"--profile={account.VrchatProfileSlot} --no-vr",
+                UseShellExecute = true
+            });
+            StatusMessage = $"Launched VRChat for {account.DisplayName ?? account.LoginUsername} (profile {account.VrchatProfileSlot})";
+            LoggingService.Info("ACCOUNT-MGMT", $"VRChat launched — profile={account.VrchatProfileSlot} account={account.LoginUsername}");
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Launch failed: {ex.Message}";
+            LoggingService.Error("ACCOUNT-MGMT", ex, "LaunchVRChat failed");
+        }
+    }
+
+    private static string? FindVrChatLaunchExe()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Valve\Steam")
+                         ?? Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Valve\Steam")
+                         ?? Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
+            if (key?.GetValue("InstallPath") is string steamPath)
+            {
+                var path = Path.Combine(steamPath, "steamapps", "common", "VRChat", "launch.exe");
+                if (File.Exists(path)) return path;
+            }
+        }
+        catch { }
+
+        string[] fallbacks =
+        [
+            @"C:\Program Files (x86)\Steam\steamapps\common\VRChat\launch.exe",
+            @"C:\Program Files\Steam\steamapps\common\VRChat\launch.exe",
+        ];
+        return fallbacks.FirstOrDefault(File.Exists);
     }
 
     private static string ParseTrustRank(List<string> tags)
