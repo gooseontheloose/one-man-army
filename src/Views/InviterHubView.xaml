@@ -155,7 +155,8 @@
         </Border>
 
         <!-- Content Area -->
-        <Border Grid.Row="1" Background="Transparent">
+        <Grid Grid.Row="1">
+            <!-- ContentControl for the 4 data-template-driven modes -->
             <ContentControl>
                 <ContentControl.Resources>
                     <DataTemplate DataType="{x:Type viewmodels:VrcxDumperViewModel}">
@@ -169,9 +170,6 @@
                     </DataTemplate>
                     <DataTemplate DataType="{x:Type viewmodels:ListCombinerViewModel}">
                         <views:ListCombinerView/>
-                    </DataTemplate>
-                    <DataTemplate DataType="{x:Type viewmodels:AccountAssignmentViewModel}">
-                        <views:AccountAssignmentView/>
                     </DataTemplate>
                 </ContentControl.Resources>
                 <ContentControl.Style>
@@ -190,13 +188,29 @@
                             <DataTrigger Binding="{Binding SelectedMode}" Value="ListCombiner">
                                 <Setter Property="Content" Value="{Binding ListCombinerVM}"/>
                             </DataTrigger>
+                            <!-- Hide ContentControl when AccountAssignment is active -->
                             <DataTrigger Binding="{Binding SelectedMode}" Value="AccountAssignment">
-                                <Setter Property="Content" Value="{Binding AccountAssignmentVM}"/>
+                                <Setter Property="Visibility" Value="Collapsed"/>
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
                 </ContentControl.Style>
             </ContentControl>
-        </Border>
+
+            <!-- AccountAssignment view embedded directly with explicit DataContext binding
+                 to bypass the ContentPresenter DataContext inheritance issue -->
+            <views:AccountAssignmentView DataContext="{Binding AccountAssignmentVM}">
+                <views:AccountAssignmentView.Style>
+                    <Style TargetType="views:AccountAssignmentView">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding SelectedMode}" Value="AccountAssignment">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </views:AccountAssignmentView.Style>
+            </views:AccountAssignmentView>
+        </Grid>
     </Grid>
 </UserControl>
