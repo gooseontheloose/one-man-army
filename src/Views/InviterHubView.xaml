@@ -156,7 +156,8 @@
 
         <!-- Content Area -->
         <Grid Grid.Row="1">
-            <!-- ContentControl for the 4 data-template-driven modes -->
+
+            <!-- ContentControl for the 4 DataTemplate-driven modes -->
             <ContentControl>
                 <ContentControl.Resources>
                     <DataTemplate DataType="{x:Type viewmodels:VrcxDumperViewModel}">
@@ -188,7 +189,6 @@
                             <DataTrigger Binding="{Binding SelectedMode}" Value="ListCombiner">
                                 <Setter Property="Content" Value="{Binding ListCombinerVM}"/>
                             </DataTrigger>
-                            <!-- Hide ContentControl when AccountAssignment is active -->
                             <DataTrigger Binding="{Binding SelectedMode}" Value="AccountAssignment">
                                 <Setter Property="Visibility" Value="Collapsed"/>
                             </DataTrigger>
@@ -197,11 +197,14 @@
                 </ContentControl.Style>
             </ContentControl>
 
-            <!-- AccountAssignment view embedded directly with explicit DataContext binding
-                 to bypass the ContentPresenter DataContext inheritance issue -->
-            <views:AccountAssignmentView DataContext="{Binding AccountAssignmentVM}">
-                <views:AccountAssignmentView.Style>
-                    <Style TargetType="views:AccountAssignmentView">
+            <!-- ═══════════════════════════════════════════════════════════════════
+                 Account Assignment panel — inlined directly so there is zero
+                 DataContext chain ambiguity.  All paths go through AccountAssignmentVM.
+                 ItemsControl uses Tag= to pass the VM into DataTemplate item scope.
+                 ═══════════════════════════════════════════════════════════════════ -->
+            <Grid x:Name="AccountAssignmentPanel">
+                <Grid.Style>
+                    <Style TargetType="Grid">
                         <Setter Property="Visibility" Value="Collapsed"/>
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding SelectedMode}" Value="AccountAssignment">
@@ -209,8 +212,246 @@
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
-                </views:AccountAssignmentView.Style>
-            </views:AccountAssignmentView>
+                </Grid.Style>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Header -->
+                <Border Grid.Row="0" Background="#1E1E1E" CornerRadius="6" Padding="16,10" Margin="0,0,0,10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="ACCOUNT ASSIGNMENT" Foreground="#555" FontSize="10" FontWeight="SemiBold"/>
+                            <TextBlock Text="Control which accounts send invites to each group"
+                                       Foreground="#888" FontSize="12" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding AccountAssignmentVM.StatusMessage}"
+                                   Foreground="#7C4DFF" FontSize="11" VerticalAlignment="Center"
+                                   MaxWidth="340" TextTrimming="CharacterEllipsis"/>
+                    </Grid>
+                </Border>
+
+                <!-- Two-panel layout -->
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="200"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left: groups list -->
+                    <Border Grid.Column="0" Background="#1E1E1E" CornerRadius="6" Padding="0,8">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="GROUPS" Foreground="#555"
+                                       FontSize="10" FontWeight="SemiBold" Margin="12,4,12,8"/>
+
+                            <!-- Empty state -->
+                            <TextBlock DockPanel.Dock="Top" TextAlignment="Center" Padding="12,20"
+                                       Foreground="#555" FontSize="11" TextWrapping="Wrap"
+                                       Text="No groups added yet.&#x0a;Add groups in the sidebar.">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding AccountAssignmentVM.ManagedGroups.Count}" Value="0">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <!-- Tag passes AccountAssignmentVM into the DataTemplate's RelativeSource scope -->
+                                <ItemsControl ItemsSource="{Binding AccountAssignmentVM.ManagedGroups}"
+                                              Tag="{Binding AccountAssignmentVM}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button HorizontalContentAlignment="Left"
+                                                    HorizontalAlignment="Stretch"
+                                                    Padding="12,8"
+                                                    Command="{Binding Tag.SelectGroupCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+                                                        <Setter Property="Foreground" Value="#888"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Tag.SelectedGroup, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="{Binding}">
+                                                                <Setter Property="Foreground" Value="#7C4DFF"/>
+                                                                <Setter Property="Background" Value="#2A2A3A"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding GroupName}" FontSize="12" FontWeight="SemiBold"
+                                                               TextTrimming="CharacterEllipsis" MaxWidth="160"/>
+                                                    <TextBlock Text="{Binding AssignmentLabel}" FontSize="10"
+                                                               Foreground="#555" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Right: accounts panel -->
+                    <Border Grid.Column="2" Background="#1E1E1E" CornerRadius="6" Padding="16">
+                        <Grid>
+
+                            <!-- No group selected placeholder -->
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <StackPanel.Style>
+                                    <Style TargetType="StackPanel">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding AccountAssignmentVM.SelectedGroup}" Value="{x:Null}">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </StackPanel.Style>
+                                <materialDesign:PackIcon Kind="AccountMultiple" Width="40" Height="40"
+                                                         Foreground="#333" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                                <TextBlock Text="Select a group on the left" Foreground="#555" FontSize="14"
+                                           HorizontalAlignment="Center"/>
+                                <TextBlock Text="to manage which accounts send invites to it"
+                                           Foreground="#444" FontSize="12" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                            </StackPanel>
+
+                            <!-- Group selected panel -->
+                            <DockPanel>
+                                <DockPanel.Style>
+                                    <Style TargetType="DockPanel">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding AccountAssignmentVM.SelectedGroup}" Value="{x:Null}">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </DockPanel.Style>
+
+                                <!-- Group header + bulk buttons -->
+                                <Grid DockPanel.Dock="Top" Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="ACCOUNTS FOR" Foreground="#555" FontSize="10" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding AccountAssignmentVM.SelectedGroup.GroupName}"
+                                                   Foreground="White" FontSize="14" FontWeight="SemiBold" Margin="0,2,0,0"/>
+                                        <TextBlock Foreground="#888" FontSize="11" Margin="0,2,0,0">
+                                            <Run Text="{Binding AccountAssignmentVM.AssignmentItems.Count, Mode=OneWay}"/>
+                                            <Run Text="accounts loaded"/>
+                                        </TextBlock>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="All Accounts"
+                                            Command="{Binding AccountAssignmentVM.AssignAllCommand}"
+                                            Height="28" Padding="14,0" FontSize="11"
+                                            Style="{StaticResource MaterialDesignRaisedButton}"/>
+                                    <Button Grid.Column="3" Content="Clear All"
+                                            Command="{Binding AccountAssignmentVM.ClearAllCommand}"
+                                            Height="28" Padding="14,0" FontSize="11"
+                                            Style="{StaticResource MaterialDesignOutlinedButton}"
+                                            Foreground="#888"/>
+                                </Grid>
+
+                                <Rectangle DockPanel.Dock="Top" Height="1" Fill="#2A2A2A" Margin="0,0,0,10"/>
+
+                                <!-- No accounts saved -->
+                                <TextBlock DockPanel.Dock="Top"
+                                           Text="No accounts saved. Log in with accounts first."
+                                           Foreground="#555" FontSize="12"
+                                           HorizontalAlignment="Center" Margin="0,24">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding AccountAssignmentVM.AssignmentItems.Count}" Value="0">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+
+                                <!-- Account rows -->
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <ItemsControl ItemsSource="{Binding AccountAssignmentVM.AssignmentItems}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Padding="4,8" BorderBrush="#2A2A2A" BorderThickness="0,0,0,1">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <CheckBox Grid.Column="0"
+                                                                  IsChecked="{Binding IsAssigned, Mode=TwoWay}"
+                                                                  VerticalAlignment="Center" Margin="0,0,14,0"/>
+
+                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Account.DisplayName}"
+                                                                       FontWeight="SemiBold" FontSize="13"/>
+                                                            <TextBlock Text="{Binding Account.LoginUsername}"
+                                                                       Foreground="#888" FontSize="11" Margin="0,1,0,0"/>
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <Border CornerRadius="8" Padding="7,2" Margin="0,0,8,0" Background="#333">
+                                                                <TextBlock Text="{Binding Account.TrustRank}"
+                                                                           Foreground="White" FontSize="10" FontWeight="SemiBold"/>
+                                                            </Border>
+                                                            <Border CornerRadius="8" Padding="7,2" Background="#555">
+                                                                <TextBlock Foreground="White" FontSize="10" FontWeight="SemiBold">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="Text" Value="Unknown"/>
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding Account.IsPausedForInviting}" Value="True">
+                                                                                    <Setter Property="Text" Value="Paused"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Account.SessionStatus}" Value="Ok">
+                                                                                    <Setter Property="Text" Value="Active"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Account.SessionStatus}" Value="NeedsManualAuth">
+                                                                                    <Setter Property="Text" Value="2FA Required"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Account.SessionStatus}" Value="NeedsReLogin">
+                                                                                    <Setter Property="Text" Value="Locked Out"/>
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                            </Border>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </DockPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Grid>
+
         </Grid>
     </Grid>
 </UserControl>
