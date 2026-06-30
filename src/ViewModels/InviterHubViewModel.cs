@@ -20,21 +20,16 @@ public partial class InviterHubViewModel : ObservableObject
     [ObservableProperty]
     private ListCombinerViewModel? _listCombinerVM;
 
-    [ObservableProperty]
-    private AccountAssignmentViewModel? _accountAssignmentVM;
-
     public InviterHubViewModel(
         VrcxDumperViewModel vrcxDumperVM,
         InviteFromFileViewModel inviteFromFileVM,
         InviteConsoleViewModel inviteConsoleVM,
-        ListCombinerViewModel listCombinerVM,
-        AccountAssignmentViewModel accountAssignmentVM)
+        ListCombinerViewModel listCombinerVM)
     {
         VrcxDumperVM = vrcxDumperVM;
         InviteFromFileVM = inviteFromFileVM;
         InviteConsoleVM = inviteConsoleVM;
         ListCombinerVM = listCombinerVM;
-        AccountAssignmentVM = accountAssignmentVM;
     }
 
     [RelayCommand]

@@ -221,7 +221,6 @@ public partial class App : Application
         services.AddTransient<FriendSpamViewModel>();
         services.AddTransient<AvatarSyncViewModel>();
         services.AddSingleton<AccountManagementViewModel>();
-        services.AddSingleton<AccountAssignmentViewModel>();
         services.AddSingleton<InviteConsoleViewModel>();
         services.AddSingleton<ListCombinerViewModel>();
     }
