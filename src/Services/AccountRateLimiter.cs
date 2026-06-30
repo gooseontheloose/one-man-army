@@ -16,7 +16,6 @@ public sealed class AccountRateLimiter
 {
     public const int  MaxInvitesPerHour  = 99;
     public const int  WarnThreshold      = 95;
-    public const int  PatternFailCount   = 3;
 
     private static readonly TimeSpan Window           = TimeSpan.FromHours(1);
     private static readonly TimeSpan SoftDuration     = TimeSpan.FromSeconds(60);
@@ -128,6 +127,8 @@ public sealed class AccountRateLimiter
     }
 
     // Returns the CooldownLevel just entered (None = no escalation triggered)
+    // isErrorFailure is kept for call-site compatibility but no longer drives escalation —
+    // only a real 429 or hitting the hourly cap are authoritative rate-limit signals.
     public CooldownLevel RecordFailure(string id, bool isHttp429, bool isErrorFailure)
     {
         lock (_lock)
@@ -142,11 +143,10 @@ public sealed class AccountRateLimiter
 
             s.ConsecutiveFailures++;
 
-            // Double-confirm: is this actually a rate-limit signal?
-            bool signal = isHttp429
-                || count >= MaxInvitesPerHour
-                || (count >= WarnThreshold && isErrorFailure)
-                || (s.ConsecutiveFailures >= PatternFailCount && isErrorFailure);
+            // Only treat real VRChat rate-limit signals as escalation triggers.
+            // Non-429 errors (already in group, already invited, user not found, etc.)
+            // must never cause cooldown — they are not rate limits.
+            bool signal = isHttp429 || count >= MaxInvitesPerHour;
 
             if (!signal) return CooldownLevel.None;
 
