@@ -99,6 +99,29 @@ public partial class GroupConfiguration : ObservableObject
     public bool SecurityLogAllActions { get; set; } = true;
     public string SecurityOwnerUserId { get; set; } = "";
 
+    private List<string> _assignedAccountIds = [];
+
+    /// <summary>
+    /// Account user IDs that are allowed to send invites for this group.
+    /// Empty list = all valid accounts are used (default).
+    /// </summary>
+    public List<string> AssignedAccountIds
+    {
+        get => _assignedAccountIds;
+        set
+        {
+            _assignedAccountIds = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(AssignmentLabel));
+        }
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    [Newtonsoft.Json.JsonIgnore]
+    public string AssignmentLabel => _assignedAccountIds.Count == 0
+        ? "All accounts"
+        : $"{_assignedAccountIds.Count} assigned";
+
     // Display property for UI
     [System.Text.Json.Serialization.JsonIgnore]
     [Newtonsoft.Json.JsonIgnore]

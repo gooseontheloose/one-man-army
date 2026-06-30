@@ -1,6 +1,7 @@
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using VRCGroupTools.Data;
+using VRCGroupTools.Models;
 
 namespace VRCGroupTools.Services;
 
@@ -178,9 +179,10 @@ public partial class GroupInviteQueueService : ObservableObject, IGroupInviteQue
 
                 // --- Dynamically Load Accounts for this Batch ---
                 var burstClients = new List<(System.Net.Http.HttpClient Client, string AccountName, string AccountId)>();
-                try 
+                VrChatAccountRegistry? registry = null;
+                try
                 {
-                    var registry = await _cache.LoadAsync<VrChatAccountRegistry>(VrChatAccountRegistry.CacheKey);
+                    registry = await _cache.LoadAsync<VrChatAccountRegistry>(VrChatAccountRegistry.CacheKey);
                     if (registry != null)
                     {
                         foreach (var account in registry.Accounts)
@@ -233,11 +235,25 @@ public partial class GroupInviteQueueService : ObservableObject, IGroupInviteQue
 
                 var useBurst = burstClients.Count > 0;
 
+                // Load group configs for per-group account filtering
+                List<GroupConfiguration>? groupConfigs = null;
+                try { groupConfigs = await _cache.LoadAsync<List<GroupConfiguration>>("MainVM_ManagedGroups"); } catch { }
+
                 // If all sending routes are blocked by cooldown, wait briefly and retry
                 var primaryAccountId = _api.CurrentUserId ?? "primary";
                 if (!useBurst && _rateLimiter.IsBlocked(primaryAccountId))
                 {
                     LoggingService.Debug("INVITE-QUEUE", "All accounts are in rate-limit cooldown — waiting 5 s before retrying");
+                    try { await Task.Delay(5_000, token); } catch { }
+                    continue;
+                }
+
+                // If no burst clients and primary account is individually paused, wait and retry
+                if (!useBurst && registry?.Accounts.Any(a =>
+                        string.Equals(a.UserId, primaryAccountId, StringComparison.OrdinalIgnoreCase)
+                        && a.IsPausedForInviting) == true)
+                {
+                    LoggingService.Debug("INVITE-QUEUE", "Primary account is individually paused — waiting 5 s before retry");
                     try { await Task.Delay(5_000, token); } catch { }
                     continue;
                 }
@@ -250,14 +266,20 @@ public partial class GroupInviteQueueService : ObservableObject, IGroupInviteQue
                     if (!TryDequeueFront(out var item))
                         break;
 
-                    var clientIndex = useBurst ? ((accountRotationIndex + i) % burstClients.Count) : 0;
-                    var accountId = useBurst ? burstClients[clientIndex].AccountId : primaryAccountId;
+                    // Filter burst clients to those assigned to this item's group
+                    var eligibleClients = useBurst
+                        ? GetEligibleClientsForGroup(burstClients, item.GroupId, groupConfigs)
+                        : [];
+                    var useEligible = eligibleClients.Count > 0;
+
+                    var clientIndex = useEligible ? ((accountRotationIndex + i) % eligibleClients.Count) : 0;
+                    var accountId = useEligible ? eligibleClients[clientIndex].AccountId : primaryAccountId;
 
                     batchTasks.Add(Task.Run(async () => {
                         CurrentDisplay = FormatDisplayName(item.DisplayName, item.UserId);
-                        
-                        string senderName = useBurst 
-                            ? burstClients[clientIndex].AccountName 
+
+                        string senderName = useEligible
+                            ? eligibleClients[clientIndex].AccountName
                             : (_api.CurrentUserDisplayName ?? _api.CurrentUserId ?? "CurrentAccount");
 
                         try
@@ -275,9 +297,9 @@ public partial class GroupInviteQueueService : ObservableObject, IGroupInviteQue
                             string? errorMsg = null;
                             int hourCount = 0;
 
-                            if (useBurst)
+                            if (useEligible)
                             {
-                                var client = burstClients[clientIndex].Client;
+                                var client = eligibleClients[clientIndex].Client;
                                 var payload = System.Text.Json.JsonSerializer.Serialize(new { userId = item.UserId }, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
                                 var content = new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json");
                                 
@@ -302,7 +324,6 @@ public partial class GroupInviteQueueService : ObservableObject, IGroupInviteQue
                                     else
                                     {
                                         var rawBody = await response.Content.ReadAsStringAsync();
-                                        // Try to parse VRChat's error JSON: { "error": { "message": "...", "status_code": 400 } }
                                         try
                                         {
                                             var errDoc = System.Text.Json.JsonDocument.Parse(rawBody);
@@ -371,7 +392,7 @@ public partial class GroupInviteQueueService : ObservableObject, IGroupInviteQue
                     }));
                 }
 
-                if (useBurst && burstClients.Count > 0)
+                if (burstClients.Count > 0)
                 {
                     accountRotationIndex = (accountRotationIndex + batchTasks.Count) % burstClients.Count;
                 }
@@ -401,6 +422,30 @@ public partial class GroupInviteQueueService : ObservableObject, IGroupInviteQue
             _workerGate.Release();
             Interlocked.Exchange(ref _workerRunning, 0);
         }
+    }
+
+    // Returns the subset of burstClients assigned to the given group.
+    // Falls back to all clients if the group has no specific assignment.
+    private static List<(System.Net.Http.HttpClient Client, string AccountName, string AccountId)> GetEligibleClientsForGroup(
+        List<(System.Net.Http.HttpClient Client, string AccountName, string AccountId)> allClients,
+        string groupId,
+        List<GroupConfiguration>? groupConfigs)
+    {
+        if (groupConfigs == null || groupConfigs.Count == 0)
+            return allClients;
+
+        var config = groupConfigs.FirstOrDefault(g =>
+            string.Equals(g.GroupId, groupId, StringComparison.OrdinalIgnoreCase));
+
+        if (config?.AssignedAccountIds == null || config.AssignedAccountIds.Count == 0)
+            return allClients;
+
+        var filtered = allClients
+            .Where(c => config.AssignedAccountIds.Any(id =>
+                string.Equals(id, c.AccountId, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        return filtered.Count > 0 ? filtered : allClients;
     }
 
     private async Task LoadPersistedAsync()
