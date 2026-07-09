@@ -267,51 +267,7 @@ CREATE TABLE IF NOT EXISTS GroupInviteSent (
                 }
             }
 
-            // ---- Ensure inviter columns exist for older DBs ----
-            bool hasInviterId = false;
-            bool hasInviterName = false;
-
-            using (var pendingColsCmd = connection.CreateCommand())
-            {
-                pendingColsCmd.CommandText = "PRAGMA table_info(PendingGroupInvites)";
-                using var reader = await pendingColsCmd.ExecuteReaderAsync();
-                while (await reader.ReadAsync())
-                {
-                    var col = reader.GetString(1);
-                    if (col == "InviterId") hasInviterId = true;
-                    if (col == "InviterName") hasInviterName = true;
-                }
-            }
-
-            if (!hasInviterId)
-            {
-                using var alter = connection.CreateCommand();
-                alter.CommandText = "ALTER TABLE PendingGroupInvites ADD COLUMN InviterId TEXT NULL";
-                await alter.ExecuteNonQueryAsync();
-            }
-
-            if (!hasInviterName)
-            {
-                using var alter = connection.CreateCommand();
-                alter.CommandText = "ALTER TABLE PendingGroupInvites ADD COLUMN InviterName TEXT NULL";
-                await alter.ExecuteNonQueryAsync();
-            }
-
             // ---- Indexes ----
-            using (var idx1 = connection.CreateCommand())
-            {
-                idx1.CommandText =
-                    "CREATE INDEX IF NOT EXISTS IX_PendingGroupInvites_GroupId ON PendingGroupInvites(GroupId)";
-                await idx1.ExecuteNonQueryAsync();
-            }
-
-            using (var idx2 = connection.CreateCommand())
-            {
-                idx2.CommandText =
-                    "CREATE INDEX IF NOT EXISTS IX_PendingGroupInvites_InvitedAtUtc ON PendingGroupInvites(InvitedAtUtc)";
-                await idx2.ExecuteNonQueryAsync();
-            }
-
             using (var idx3 = connection.CreateCommand())
             {
                 idx3.CommandText =
