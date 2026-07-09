@@ -263,7 +263,7 @@ public partial class GroupInviteQueueService : ObservableObject, IGroupInviteQue
 
                 for (int i = 0; i < batchSize; i++)
                 {
-                    if (!TryDequeueFront(out var item))
+                    if (!TryDequeueFront(out var item, _api.CurrentGroupId))
                         break;
 
                     // Filter burst clients to those assigned to this item's group
@@ -541,12 +541,31 @@ public partial class GroupInviteQueueService : ObservableObject, IGroupInviteQue
             return _queue.Count > 0;
     }
 
-    /// <summary>Removes and returns the first item in the queue. Returns false if empty.</summary>
-    private bool TryDequeueFront(out InviteQueueItem item)
+    /// <summary>
+    /// Removes and returns the next item to send. Prefers an item belonging to
+    /// <paramref name="preferredGroupId"/> (the currently active group) so switching groups
+    /// in the UI actually redirects sending instead of waiting behind another group's backlog.
+    /// Falls back to plain FIFO order when the preferred group has nothing queued.
+    /// </summary>
+    private bool TryDequeueFront(out InviteQueueItem item, string? preferredGroupId = null)
     {
         lock (_queuedKeys)
         {
             if (_queue.First == null) { item = default!; return false; }
+
+            if (!string.IsNullOrWhiteSpace(preferredGroupId))
+            {
+                for (var node = _queue.First; node != null; node = node.Next)
+                {
+                    if (string.Equals(node.Value.GroupId, preferredGroupId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        item = node.Value;
+                        _queue.Remove(node);
+                        return true;
+                    }
+                }
+            }
+
             item = _queue.First.Value;
             _queue.RemoveFirst();
             return true;

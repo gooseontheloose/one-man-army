@@ -136,3 +136,9 @@ src/graphify-out/
 
 # GitHub Actions (requires workflow OAuth scope to push)
 .github/workflows/
+
+# ===========================================
+# Local scraping/dump tools & scraped user data — never upload
+# ===========================================
+/tools/
+/tools 2/
